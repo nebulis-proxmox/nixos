@@ -4,15 +4,20 @@
 # Lighthouses also run:
 #   - the lighthouse API, with a TLS certificate issued here (its SANs are the
 #     host's addresses, the mesh IP included, so lighthouses gossip with each
-#     other at their mesh IPs: `gossipDiscover`);
+#     other at their mesh IPs: `gossipDiscover`), and the admin token that
+#     lets the installer mint join tokens through the endpoint;
+#   - with inventory.orbitae.tunnel, a connector of the Cloudflare tunnel
+#     behind the endpoint (all lighthouses serve it; the API port is then
+#     only open on the mesh);
 #   - orbitae-etcd, the store the lighthouses allocate from. It is not
 #     Kubernetes' etcd (kubeadm runs that one, on 2379/2380): own ports
 #     (2479 local client, 2481 mTLS client, 2480 mTLS peers), own CA, own data.
 #
-# Only the seed's address is configuration (inventory.orbitae.seedAddress).
-# The seed bootstraps a one-member orbitae-etcd, mints its own join token
-# and enrols with itself. Another lighthouse enrols with the seed (token from
-# the installer), comes up on the mesh, finds an etcd member through
+# The only address is the endpoint (inventory.orbitae.endpoint): every node
+# enrols, announces and discovers through it. The seed bootstraps a
+# one-member orbitae-etcd, mints its own join token and enrols through the
+# endpoint (which then leads to itself). Another lighthouse enrols with a
+# token from the installer, comes up on the mesh, finds an etcd member through
 # `orbitae peers --role lighthouse`, and joins as a learner, then a voter.
 {
   config,
@@ -28,7 +33,17 @@ let
   role = config.inventory.hosts.${host}.orbitae.role;
   isLighthouse = role == "lighthouse";
   isSeed = host == inv.seed;
-  seedUrl = "https://${inv.seedAddress}:${toString inv.apiPort}";
+  endpoint = inv.endpoint;
+  tunnel = inv.tunnel;
+  # Behind the tunnel, Cloudflare's publicly trusted certificate; else the
+  # lighthouse's own, from our CA.
+  endpointCa = if tunnel == null then tlsCa else null;
+  endpointHost =
+    let
+      m = builtins.match "https://([^/:]+)(:[0-9]+)?/?" endpoint;
+    in
+    if m == null then throw "inventory.orbitae.endpoint: not https://host[:port]: ${endpoint}" else
+      builtins.head m;
 
   certs = inputs.self + "/certs";
   meshCa = "${certs}/ca-orbitae-mesh.crt";
@@ -207,7 +222,7 @@ let
       until [ -e ${etcdDir}/pki/cert.pem ]; do echo "waiting for the etcd certificate"; sleep 5; done
 
       healthy_member() {
-        orbitae peers --lighthouse ${seedUrl} --role lighthouse |
+        orbitae peers --lighthouse ${endpoint} --role lighthouse |
           while read -r name peer _; do
             [ "$name" = ${host} ] && continue
             ep="https://$peer:${toString etcdPorts.tlsClient}"
@@ -314,15 +329,16 @@ in
           enroll = {
             enable = true;
             roles = [ role ];
-            lighthouse = if isSeed then "https://127.0.0.1:${toString inv.apiPort}" else seedUrl;
+            lighthouse = endpoint;
             # The seed mints its own token in its etcd; the installer mints
-            # the others' on the seed (scripts/install_host.sh).
+            # the others' through the endpoint (scripts/install_host.sh).
             tokenFile = if isSeed then null else tokenFile;
-            lighthouseCa = tlsCa;
+            # Saved for the agent and `orbitae peers` (none: public roots).
+            lighthouseCa = endpointCa;
           };
           agent = {
             enable = true;
-            lighthouses = [ seedUrl ];
+            lighthouses = [ endpoint ];
             relayAllow = lib.optional isLighthouse cfg.podSubnet;
           };
         };
@@ -334,8 +350,14 @@ in
           bootstrap = isSeed;
           podSubnet = cfg.podSubnet;
           serviceSubnet = cfg.serviceSubnet;
-          orbitaeLighthouse = seedUrl;
+          orbitaeLighthouse = endpoint;
         };
+
+        # Behind a tunnel, a CA saved at an earlier enrolment (straight to a
+        # lighthouse) would pin the wrong certificate: public roots instead.
+        systemd.tmpfiles.rules = lib.optional (
+          endpointCa == null
+        ) "r /var/lib/orbitae/lighthouse-ca.pem";
 
         # Certificates and records are time-bound.
         services.timesyncd.enable = true;
@@ -343,6 +365,7 @@ in
 
       (lib.mkIf isLighthouse {
         age.secrets = {
+          "orbitae-admin-token".file = inputs.self + "/secrets/orbitae-admin-token.age";
           "ca-orbitae-mesh.key".file = inputs.self + "/secrets/ca-orbitae-mesh.key.age";
           "ca-orbitae-tls.key".file = inputs.self + "/secrets/ca-orbitae-tls.key.age";
           "ca-orbitae-etcd.key".file = inputs.self + "/secrets/ca-orbitae-etcd.key.age";
@@ -356,11 +379,38 @@ in
           etcd = [ "http://127.0.0.1:${toString etcdPorts.client}" ];
           tlsCert = "${tlsDir}/cert.pem";
           tlsKey = "${tlsDir}/key.pem";
-          # Pull from the seed, and from every lighthouse it knows about.
-          gossip = lib.optional (!isSeed) seedUrl;
+          # Pull through the endpoint, and from every lighthouse it knows
+          # about (at their mesh IPs).
+          gossip = lib.optional (tunnel == null && !isSeed) endpoint;
+          gossipEndpoints = lib.optional (tunnel != null) endpoint;
           gossipDiscover = true;
           gossipCa = tlsCa;
-          openFirewall = true;
+          adminTokenFile = config.age.secrets."orbitae-admin-token".path;
+          # cloudflared connects from loopback: trust its X-Forwarded-For.
+          trustedProxies = lib.optionals (tunnel != null) [
+            "127.0.0.1/32"
+            "::1/128"
+          ];
+          # Behind the tunnel, only the mesh (wg0, trusted) reaches the port.
+          openFirewall = tunnel == null;
+        };
+
+        services.cloudflared = lib.mkIf (tunnel != null) {
+          enable = true;
+          tunnels.${tunnel.id} = {
+            credentialsFile = config.age.secrets."orbitae-tunnel.json".path;
+            default = "http_status:404";
+            ingress.${endpointHost} = {
+              service = "https://127.0.0.1:${toString inv.apiPort}";
+              originRequest = {
+                caPool = tlsCa;
+                originServerName = "127.0.0.1";
+              };
+            };
+          };
+        };
+        age.secrets."orbitae-tunnel.json" = lib.mkIf (tunnel != null) {
+          file = inputs.self + "/secrets/orbitae-tunnel.json.age";
         };
 
         environment.systemPackages = [ pkgs.etcd ];

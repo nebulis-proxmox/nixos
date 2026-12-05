@@ -6,8 +6,9 @@
 #
 # The machine gets two files besides the system:
 #   /etc/ssh/<host>                        its agenix identity (from secrets/<host>.age)
-#   /var/lib/orbitae-secrets/join-token    a one-time mesh join token, minted on
-#                                          the seed lighthouse (not for the seed:
+#   /var/lib/orbitae-secrets/join-token    a one-time mesh join token, minted
+#                                          through the lighthouse endpoint with
+#                                          the admin token (not for the seed:
 #                                          it mints its own)
 # The user, if not root, needs passwordless sudo.
 set -euo pipefail
@@ -42,8 +43,13 @@ config() {
     nix eval --raw ".#nixosConfigurations.\"$hostname\".config.$1" 2>/dev/null
 }
 seed=$(config inventory.orbitae.seed)
-seedAddress=$(config inventory.orbitae.seedAddress)
+endpoint=$(config inventory.orbitae.endpoint)
 role=$(config "inventory.hosts.\"$hostname\".orbitae.role")
+# Behind a tunnel: Cloudflare's public certificate. Else the lighthouse's own.
+curl_ca=()
+if [ "$(nix eval ".#nixosConfigurations.\"$hostname\".config.inventory.orbitae.tunnel" --apply 't: t == null' 2>/dev/null)" = true ]; then
+    curl_ca=(--cacert "$rootdir/certs/ca-orbitae-tls.crt")
+fi
 
 temp=$(mktemp -d)
 trap 'rm -rf "$temp"' EXIT
@@ -53,19 +59,21 @@ install -d -m 755 "$temp/etc/ssh"
 chmod 600 "$temp/etc/ssh/$hostname"
 
 if [ "$hostname" != "$seed" ]; then
-    # The seed's etcd answers once it is installed and up: retry until then.
-    echo "minting a $role join token on $seed ($seedAddress)"
+    # The endpoint answers once the seed is installed and up: retry until then.
+    echo "minting a $role join token through $endpoint"
     install -d -m 700 "$temp/var/lib/orbitae-secrets"
+    admin=$(cd secrets && nix run github:ryantm/agenix -- -d orbitae-admin-token.age)
     for attempt in $(seq 60); do
-        if ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "root@$seedAddress" \
-            orbitae token add --etcd http://127.0.0.1:2479 --roles "$role" \
-            >"$temp/var/lib/orbitae-secrets/join-token" 2>/dev/null &&
-            [ -s "$temp/var/lib/orbitae-secrets/join-token" ]; then
+        if curl -fsS ${curl_ca[@]+"${curl_ca[@]}"} --max-time 20 \
+            -H @- -H 'content-type: application/json' \
+            -d "{\"roles\":[\"$role\"]}" "$endpoint/v1/tokens" <<<"authorization: Bearer $admin" |
+            jq -re .token >"$temp/var/lib/orbitae-secrets/join-token"; then
             break
         fi
-        [ "$attempt" = 60 ] && { echo "could not mint a token on $seed" >&2; exit 1; }
+        [ "$attempt" = 60 ] && { echo "could not mint a token through $endpoint" >&2; exit 1; }
         sleep 10
     done
+    unset admin
     chmod 600 "$temp/var/lib/orbitae-secrets/join-token"
 fi
 

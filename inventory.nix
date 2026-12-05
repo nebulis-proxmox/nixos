@@ -12,13 +12,17 @@ let
   };
 in
 {
-  # The only address in the fleet: the first lighthouse. Everything else
+  # The only address in the fleet: the lighthouse endpoint. Everything else
   # (mesh IPs, the other lighthouses, etcd members, Kubernetes API backends)
-  # is discovered through the orbitae mesh. In production this becomes a
-  # load-balanced endpoint in front of every lighthouse.
+  # is discovered through the orbitae mesh.
+  #
+  # Until the Cloudflare tunnel exists, the endpoint is the seed's own
+  # address. To move behind the tunnel (see README.md):
+  #   endpoint = "https://lhs.nebulis.dev";
+  #   tunnel.id = "<tunnel UUID>";
   config.inventory.orbitae = {
     seed = "lh-nbg1";
-    seedAddress = "78.18.1.212";
+    endpoint = "https://78.18.1.212:8443";
   };
 
   config.inventory.hosts = {

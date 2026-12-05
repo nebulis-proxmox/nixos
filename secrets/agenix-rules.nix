@@ -76,5 +76,10 @@ in
   "ca-orbitae-mesh.key.age".publicKeys = admins ++ lighthouses;
   "ca-orbitae-tls.key.age".publicKeys = admins ++ lighthouses;
   "ca-orbitae-etcd.key.age".publicKeys = admins ++ lighthouses;
+  # orbitae: admin token for minting join tokens (POST /v1/tokens), and the
+  # Cloudflare tunnel credentials behind inventory.orbitae.endpoint
+  # (`cloudflared tunnel create`; JSON)
+  "orbitae-admin-token.age".publicKeys = admins ++ lighthouses;
+  "orbitae-tunnel.json.age".publicKeys = admins ++ lighthouses;
   # END_SECRETS
 }

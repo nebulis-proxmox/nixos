@@ -13,13 +13,33 @@
           of the fleet through it.
         '';
       };
-      seedAddress = lib.mkOption {
+      endpoint = lib.mkOption {
         type = lib.types.str;
+        example = "https://lhs.nebulis.dev";
         description = ''
-          Public address of the seed's lighthouse API: the only static address
-          in the fleet. In production, a load-balanced endpoint in front of all
-          lighthouses.
+          URL of the lighthouse API, the only address in the fleet: every
+          node enrols, announces and discovers through it, and the installer
+          mints join tokens there. With `tunnel`, a Cloudflare tunnel that all
+          lighthouses serve (publicly trusted TLS). Without, the seed's own
+          address, `https://<ip>:<apiPort>` (TLS from certs/ca-orbitae-tls.crt).
         '';
+      };
+      tunnel = lib.mkOption {
+        default = null;
+        description = ''
+          The Cloudflare tunnel behind `endpoint`. Every lighthouse runs a
+          connector for it, so Cloudflare fails over between them, and the
+          lighthouse API port is then only open on the mesh. Its credentials
+          are secrets/orbitae-tunnel.json.age (`cloudflared tunnel create`).
+        '';
+        type = lib.types.nullOr (
+          lib.types.submodule {
+            options.id = lib.mkOption {
+              type = lib.types.str;
+              description = "Tunnel UUID.";
+            };
+          }
+        );
       };
       apiPort = lib.mkOption {
         type = lib.types.port;

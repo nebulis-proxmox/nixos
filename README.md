@@ -47,6 +47,39 @@ runs on one CPU (secondary CPUs don't restart after kexec under HVF); the
 installed system gets them all back. A port-forwarded SSH (`host:2222`)
 is kept across the kexec (`install_fleet.sh` passes the port on).
 
+Non-seed hosts get a one-time join token minted through the lighthouse
+endpoint (`inventory.orbitae.endpoint`, `POST /v1/tokens`) with the admin
+token in `secrets/orbitae-admin-token.age`.
+
+## Lighthouse endpoint (Cloudflare tunnel)
+
+`inventory.orbitae.endpoint` is the only address in the fleet. Behind a
+Cloudflare tunnel, every lighthouse runs a connector, Cloudflare fails over
+between them, and the lighthouse API port is only open on the mesh. To set
+it up once (needs `cloudflared` logged in to the zone):
+
+```bash
+cloudflared tunnel login
+cloudflared tunnel create orbitae-lighthouses     # prints the tunnel UUID
+cloudflared tunnel route dns orbitae-lighthouses lhs.nebulis.dev
+# Encrypt the credentials it wrote (~/.cloudflared/<UUID>.json):
+cd secrets && EDITOR="cp ~/.cloudflared/<UUID>.json" nix run github:ryantm/agenix -- -e orbitae-tunnel.json.age
+```
+
+Then, in `inventory.nix`:
+
+```nix
+config.inventory.orbitae = {
+  seed = "lh-nbg1";
+  endpoint = "https://lhs.nebulis.dev";
+  tunnel.id = "<UUID>";
+};
+```
+
+and deploy the lighthouses first (they bring the tunnel up), then the other
+hosts. Nodes forget a lighthouse CA saved at an earlier enrolment, so they
+trust Cloudflare's certificate.
+
 ## Manipulating users
 
 ```bash

@@ -1,5 +1,6 @@
 {
   lib,
+  pkgs,
   ...
 }:
 {
@@ -27,10 +28,13 @@
       type = lib.types.enum [
         "lan"
         "tailscale"
+        "orbitae"
       ];
       default = "lan";
       description = ''
-        networking mode for kubernetes cluster communication
+        networking mode for kubernetes cluster communication. orbitae: node
+        IPs are orbitae mesh IPs (wg0), and every node reaches the API through
+        a local proxy over all control planes it discovers on the mesh.
       '';
     };
     tailscaleApiServerSvc = lib.mkOption {
@@ -49,7 +53,8 @@
     };
     kubernetesVersion = lib.mkOption {
       type = lib.types.str;
-      default = "1.35.2";
+      default = pkgs.unstable.kubernetes.version;
+      defaultText = lib.literalExpression "pkgs.unstable.kubernetes.version";
       description = ''
         version of kubernetes to install
       '';
@@ -67,6 +72,43 @@
       description = ''
         version of calico to use for pod networking
       '';
+    };
+    bootstrap = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        orbitae mode: this control plane runs `kubeadm init` when no API
+        answers. The others only join (they wait for the API).
+      '';
+    };
+    podSubnet = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "pod network (kubeadm networking.podSubnet)";
+    };
+    serviceSubnet = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "service network (kubeadm networking.serviceSubnet)";
+    };
+    apiProxyPort = lib.mkOption {
+      type = lib.types.port;
+      default = 6444;
+      description = "orbitae mode: local API proxy port (127.0.0.1), the controlPlaneEndpoint";
+    };
+    orbitaeLighthouse = lib.mkOption {
+      type = lib.types.str;
+      default = "";
+      description = "orbitae mode: lighthouse URL to discover control planes from (`orbitae peers`)";
+    };
+    flannelVersion = lib.mkOption {
+      type = lib.types.str;
+      default = "v0.28.11";
+      description = "orbitae mode: flannel release (VXLAN over wg0)";
+    };
+    flannelHash = lib.mkOption {
+      type = lib.types.str;
+      default = "sha256-vJ5UYsjQnuedW/Kc79njGm2hCfvevDWMypV9TqAygTM=";
     };
     nodeIndex = lib.mkOption {
       type = lib.types.int;

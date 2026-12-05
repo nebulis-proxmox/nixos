@@ -13,7 +13,7 @@ in
 
       networking.firewall = {
         enable = true;
-        allowedUDPPorts = lib.mkForce [ (lib.mkIf config.nebulis.tailscale.enable config.nebulis.tailscale.udpListenPort) ];
+        allowedUDPPorts = lib.optional config.nebulis.tailscale.enable config.nebulis.tailscale.udpListenPort;
         allowPing = true;
         checkReversePath = lib.mkForce false;
       };

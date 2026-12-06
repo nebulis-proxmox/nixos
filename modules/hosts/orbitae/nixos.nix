@@ -412,6 +412,28 @@ in
         age.secrets."orbitae-tunnel.json" = lib.mkIf (tunnel != null) {
           file = inputs.self + "/secrets/orbitae-tunnel.json.age";
         };
+        # Cloudflare sends a request to the nearest connector, not a random
+        # one: from a lighthouse, its own. A lighthouse that serves the
+        # endpoint before it is on the mesh and in orbitae-etcd talks only to
+        # itself (its agent sees no peers, its gossip pulls its own table).
+        # So a joining lighthouse reaches the endpoint through those already
+        # in, and serves it once it is one of them; from then on, lighthouses
+        # keep each other's tables in sync over the mesh (gossipDiscover).
+        systemd.services."cloudflared-tunnel-${if tunnel == null then "none" else tunnel.id}" =
+          lib.mkIf (tunnel != null && !isSeed)
+            {
+              after = [ "orbitae-etcd-join.service" ];
+              wants = [ "orbitae-etcd-join.service" ];
+              serviceConfig = {
+                ExecStartPre = pkgs.writeShellScript "wait-orbitae-etcd-join" ''
+                  until ${pkgs.systemd}/bin/systemctl is-active -q orbitae-etcd-join.service; do
+                    echo "waiting to be an orbitae-etcd member before serving the endpoint"
+                    sleep 5
+                  done
+                '';
+                TimeoutStartSec = "infinity";
+              };
+            };
 
         environment.systemPackages = [ pkgs.etcd ];
         environment.variables = etcdctlEnv // {

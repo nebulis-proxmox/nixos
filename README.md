@@ -42,9 +42,10 @@ passwordless sudo: nixos-anywhere kexecs into an installer first.
 QEMU VMs on Apple Silicon (HVF) must boot with a device tree, not ACPI:
 after kexec, an ACPI-booted kernel comes up without firmware tables and QEMU
 exits. Run them as `-M virt,acpi=off` with the EDK2 firmware (no EFI
-variables needed: GRUB installs to the removable path). The installer then
-runs on one CPU (secondary CPUs don't restart after kexec under HVF); the
-installed system gets them all back. A port-forwarded SSH (`host:2222`)
+variables needed: GRUB installs to the removable path). Install with
+`-smp 1`: secondary CPUs don't restart after kexec under HVF, and the
+installer kernel then often hangs or panics (soft lockups, a NULL dereference
+in cgroup stats). Restart the VM with all its CPUs once it is installed. A port-forwarded SSH (`host:2222`)
 is kept across the kexec (`install_fleet.sh` passes the port on).
 
 Non-seed hosts get a one-time join token minted through the lighthouse

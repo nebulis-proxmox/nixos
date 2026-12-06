@@ -25,8 +25,8 @@ in
 
   config.inventory.hosts = {
     lh-nbg1 = host "lighthouse";
-    lh-hel1 = host "lighthouse";
-    lh-fsn1 = host "lighthouse";
+    lh-hel1 = host "worker";
+    lh-fsn1 = host "worker";
     qemu-home = host "worker";
   };
 }

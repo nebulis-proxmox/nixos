@@ -313,11 +313,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796514891,
-        "narHash": "sha256-0vNlAH4Eh2o9NL0ADDBbhNCD/3NHO6tSlA9s8xdgvcQ=",
-        "ref": "refs/heads/lighthouse-endpoint",
-        "rev": "5f3b6755c464a327981456b6e53f670c2ef847ec",
-        "revCount": 10,
+        "lastModified": 1796565231,
+        "narHash": "sha256-faGK8EQWX81w1+f3dYWMa954ie9vkzQeC2eHx+BTzr0=",
+        "ref": "refs/heads/main",
+        "rev": "5ce6a0e3d9819e96e4610088fdfff3c880539d60",
+        "revCount": 11,
         "type": "git",
         "url": "file:///Users/nwmqpa/Workspace/Perso/Vibecoded/orbitae"
       },

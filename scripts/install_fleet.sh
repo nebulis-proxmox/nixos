@@ -7,17 +7,31 @@
 #       lh-fsn1=91.99.148.24 qemu-home=debian@127.0.0.1:2222
 #
 # The seed's address must be given (its install comes first). Logs go to
-# ./install-logs/<host>.log.
+# ./install-logs/<host>.log. Each install is retried (ATTEMPTS, default 3) and
+# killed when its log stalls (STALL seconds, default 900).
 set -euo pipefail
 
 rootdir=$(git rev-parse --show-toplevel)
 cd "$rootdir"
-[ $# -gt 0 ] || { sed -n '2,10p' "$0"; exit 1; }
+[ $# -gt 0 ] || { sed -n "2,12p" "$0"; exit 1; }
 
 seed=$(nix eval --raw ".#nixosConfigurations.\"$(ls hosts/nixos | head -n1)\".config.inventory.orbitae.seed" 2>/dev/null)
 
+# Installs fail now and then (a connection reset in the middle of the remote
+# build, a hang in the partitioning step), and a retry usually works, so each
+# host gets up to ATTEMPTS tries, and an attempt whose log has not grown for
+# STALL seconds is killed. (macOS has no timeout(1).)
+ATTEMPTS=${ATTEMPTS:-3}
+STALL=${STALL:-900}
+
 mkdir -p install-logs
-install_one() { # host=target (bash 3.2: no associative arrays on macOS)
+mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"; }
+kill_tree() { # bash 3.2 / macOS: no setsid, walk the children
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
+    kill "$1" 2>/dev/null || true
+}
+install_once() { # host=target
     local host=${1%%=*} target=${1#*=}
     if [[ $target =~ ^(.*):([0-9]+)$ ]]; then
         # The kexec installer keeps the port forwarding (a VM's hostfwd).
@@ -25,7 +39,27 @@ install_one() { # host=target (bash 3.2: no associative arrays on macOS)
             --ssh-port "${BASH_REMATCH[2]}" --post-kexec-ssh-port "${BASH_REMATCH[2]}"
     else
         scripts/install_host.sh "$host" "$target"
-    fi >"install-logs/$host.log" 2>&1
+    fi
+}
+install_one() { # host=target (bash 3.2: no associative arrays on macOS)
+    local host=${1%%=*} log="install-logs/${1%%=*}.log" attempt=1 pid
+    while :; do
+        install_once "$1" >"$log" 2>&1 &
+        pid=$!
+        while kill -0 "$pid" 2>/dev/null; do
+            sleep 10
+            if [ $(( $(date +%s) - $(mtime "$log") )) -gt "$STALL" ]; then
+                echo "$host: no progress for ${STALL}s, killing the attempt" >>"$log"
+                kill_tree "$pid"
+                break
+            fi
+        done
+        if wait "$pid" 2>/dev/null; then return 0; fi
+        [ "$attempt" -lt "$ATTEMPTS" ] || return 1
+        echo "$host: attempt $attempt/$ATTEMPTS failed, retrying (log kept as $log.$attempt)" >&2
+        cp "$log" "$log.$attempt"
+        attempt=$((attempt + 1))
+    done
 }
 
 for arg in "$@"; do

@@ -14,11 +14,19 @@
 #     (2479 local client, 2481 mTLS client, 2480 mTLS peers), own CA, own data.
 #
 # The only address is the endpoint (inventory.orbitae.endpoint): every node
-# enrols, announces and discovers through it. The seed bootstraps a
-# one-member orbitae-etcd, mints its own join token and enrols through the
-# endpoint (which then leads to itself). Another lighthouse enrols with a
-# token from the installer, comes up on the mesh, finds an etcd member through
-# `orbitae peers --role lighthouse`, and joins as a learner, then a voter.
+# enrols, announces and discovers through it.
+#
+# Lighthouses are configured alike; what they do on first boot depends on
+# the installer. When no fleet answers behind the endpoint, it installs the
+# seed with a `bootstrap` marker (/var/lib/orbitae-secrets/bootstrap): that
+# lighthouse starts a one-member orbitae-etcd, mints its own join token, runs
+# `kubeadm init` and serves the endpoint at once. Every other lighthouse,
+# the seed reinstalled into a running fleet included, gets a join token
+# instead: it enrols, comes up on the mesh, finds an etcd member through
+# `orbitae peers --role lighthouse`, joins as a learner, then a voter (a
+# stale member of its name is removed), joins Kubernetes as a control plane,
+# and only then serves the endpoint. Without the marker nothing bootstraps,
+# so a reinstall can't start a second fleet.
 {
   config,
   lib,
@@ -32,7 +40,6 @@ let
   host = config.networking.hostName;
   role = config.inventory.hosts.${host}.orbitae.role;
   isLighthouse = role == "lighthouse";
-  isSeed = host == inv.seed;
   endpoint = inv.endpoint;
   tunnel = inv.tunnel;
   # Behind the tunnel, Cloudflare's publicly trusted certificate; else the
@@ -54,6 +61,7 @@ let
   etcdDir = "/var/lib/orbitae-etcd";
   etcdEnv = "${etcdDir}/cluster.env";
   tokenFile = "/var/lib/orbitae-secrets/join-token";
+  bootstrapMarker = "/var/lib/orbitae-secrets/bootstrap";
 
   etcdPorts = {
     client = 2479; # plain HTTP, loopback only: the lighthouse API and `token add`
@@ -171,24 +179,19 @@ let
     text = ''
       ${lib'}
       if [ ! -e ${etcdEnv} ]; then
-        ${
-          if isSeed then
-            ''
-              # A new one-member cluster. The peer URL moves to the mesh IP once
-              # there is one (orbitae-etcd-advertise).
-              install -d -m 0700 ${etcdDir}
-              printf '%s\n' \
-                'ETCD_INITIAL_CLUSTER="${host}=https://127.0.0.1:${toString etcdPorts.peer}"' \
-                'ETCD_INITIAL_ADVERTISE_PEER_URLS="https://127.0.0.1:${toString etcdPorts.peer}"' \
-                'ETCD_INITIAL_CLUSTER_STATE="new"' >${etcdEnv}.new
-              mv ${etcdEnv}.new ${etcdEnv}
-            ''
-          else
-            ''
-              echo "waiting for orbitae-etcd-join to add this member"
-              until [ -e ${etcdEnv} ]; do sleep 5; done
-            ''
-        }
+        if [ -e ${bootstrapMarker} ]; then
+          # A new one-member cluster. The peer URL moves to the mesh IP once
+          # there is one (orbitae-etcd-advertise).
+          install -d -m 0700 ${etcdDir}
+          printf '%s\n' \
+            'ETCD_INITIAL_CLUSTER="${host}=https://127.0.0.1:${toString etcdPorts.peer}"' \
+            'ETCD_INITIAL_ADVERTISE_PEER_URLS="https://127.0.0.1:${toString etcdPorts.peer}"' \
+            'ETCD_INITIAL_CLUSTER_STATE="new"' >${etcdEnv}.new
+          mv ${etcdEnv}.new ${etcdEnv}
+        else
+          echo "waiting for orbitae-etcd-join to add this member"
+          until [ -e ${etcdEnv} ]; do sleep 5; done
+        fi
       fi
       set -a
       # shellcheck disable=SC1091
@@ -209,7 +212,7 @@ let
     '';
   };
 
-  # Not the seed: become a member through any healthy one, as a learner,
+  # Joining: become a member through any healthy one, as a learner,
   # then promote once it has caught up. Idempotent, and it repairs leftovers:
   # a member of the same name (a reinstalled host) or a never-started add.
   etcdJoinScript = pkgs.writeShellApplication {
@@ -217,11 +220,23 @@ let
     inherit runtimeInputs;
     text = ''
       ${lib'}
+      if [ -e ${bootstrapMarker} ]; then
+        echo "this lighthouse bootstrapped orbitae-etcd: nothing to join"
+        exit 0
+      fi
       ip=$(wait_mesh_ip)
       me="https://$ip:${toString etcdPorts.peer}"
       until [ -e ${etcdDir}/pki/cert.pem ]; do echo "waiting for the etcd certificate"; sleep 5; done
 
       healthy_member() {
+        # Already a member (a restart, a redeploy): ask our own etcd. The
+        # endpoint may be down then, its connectors waiting on this very
+        # check; it must not be needed by lighthouses that are in.
+        local_ep=http://127.0.0.1:${toString etcdPorts.client}
+        if [ -e ${etcdEnv} ] && etcdctl --endpoints $local_ep endpoint health >/dev/null 2>&1; then
+          echo $local_ep
+          return
+        fi
         orbitae peers --lighthouse ${endpoint} --role lighthouse |
           while read -r name peer _; do
             [ "$name" = ${host} ] && continue
@@ -284,13 +299,17 @@ let
     '';
   };
 
-  # The seed: once the mesh is up, advertise the mesh IP to future members
-  # (it bootstrapped on 127.0.0.1).
+  # The bootstrapping lighthouse: once the mesh is up, advertise the mesh IP
+  # to future members (it bootstrapped on 127.0.0.1).
   etcdAdvertiseScript = pkgs.writeShellApplication {
     name = "orbitae-etcd-advertise";
     inherit runtimeInputs;
     text = ''
       ${lib'}
+      if [ ! -e ${bootstrapMarker} ]; then
+        echo "joined orbitae-etcd with its mesh IP: nothing to advertise"
+        exit 0
+      fi
       ip=$(wait_mesh_ip)
       me="https://$ip:${toString etcdPorts.peer}"
       local_ep=http://127.0.0.1:${toString etcdPorts.client}
@@ -330,9 +349,10 @@ in
             enable = true;
             roles = [ role ];
             lighthouse = endpoint;
-            # The seed mints its own token in its etcd; the installer mints
-            # the others' through the endpoint (scripts/install_host.sh).
-            tokenFile = if isSeed then null else tokenFile;
+            # The installer mints it through the endpoint
+            # (scripts/install_host.sh); a bootstrapping lighthouse mints its
+            # own in its etcd (below).
+            tokenFile = tokenFile;
             # Saved for the agent and `orbitae peers` (none: public roots).
             lighthouseCa = endpointCa;
           };
@@ -347,7 +367,7 @@ in
           enable = true;
           mode = "orbitae";
           kind = if isLighthouse then [ "control-plane" "worker" ] else [ "worker" ];
-          bootstrap = isSeed;
+          bootstrapMarker = lib.mkIf isLighthouse bootstrapMarker;
           podSubnet = cfg.podSubnet;
           serviceSubnet = cfg.serviceSubnet;
           orbitaeLighthouse = endpoint;
@@ -381,7 +401,7 @@ in
           tlsKey = "${tlsDir}/key.pem";
           # Pull through the endpoint, and from every lighthouse it knows
           # about (at their mesh IPs).
-          gossip = lib.optional (tunnel == null && !isSeed) endpoint;
+          gossip = lib.optional (tunnel == null) endpoint;
           gossipEndpoints = lib.optional (tunnel != null) endpoint;
           gossipDiscover = true;
           gossipCa = tlsCa;
@@ -420,12 +440,17 @@ in
         # in, and serves it once it is one of them; from then on, lighthouses
         # keep each other's tables in sync over the mesh (gossipDiscover).
         systemd.services."cloudflared-tunnel-${if tunnel == null then "none" else tunnel.id}" =
-          lib.mkIf (tunnel != null && !isSeed)
+          lib.mkIf (tunnel != null)
             {
-              after = [ "orbitae-etcd-join.service" ];
-              wants = [ "orbitae-etcd-join.service" ];
+              # No After=: a start job would queue behind orbitae-etcd-join's
+              # job, which waits for enrolment, which goes through us.
               serviceConfig = {
-                ExecStartPre = pkgs.writeShellScript "wait-orbitae-etcd-join" ''
+                # "+": as root, the unit's own user can't see the marker (the
+                # secrets directory is root-only).
+                ExecStartPre = "+" + pkgs.writeShellScript "wait-orbitae-etcd-join" ''
+                  # The bootstrapping lighthouse is the endpoint's first server
+                  # (it enrols through it): never gated.
+                  [ -e ${bootstrapMarker} ] && exit 0
                   until ${pkgs.systemd}/bin/systemctl is-active -q orbitae-etcd-join.service; do
                     echo "waiting to be an orbitae-etcd member before serving the endpoint"
                     sleep 5
@@ -473,6 +498,22 @@ in
             };
           };
 
+          # A bootstrapping lighthouse mints its own join token in its
+          # etcd (lighthouses are trusted with it anyway); retried until
+          # its lighthouse and etcd answer.
+          orbitae-enroll = {
+            after = [ "orbitae-lighthouse.service" ];
+            preStart = ''
+              if [ -e ${bootstrapMarker} ] && [ ! -s ${tokenFile} ]; then
+                install -d -m 0700 ${dirOf tokenFile}
+                ${lib.getExe' config.services.orbitae.package "orbitae"} token add \
+                  --etcd http://127.0.0.1:${toString etcdPorts.client} --roles ${role} >${tokenFile}.new
+                chmod 0600 ${tokenFile}.new
+                mv ${tokenFile}.new ${tokenFile}
+              fi
+            '';
+          };
+
           orbitae-lighthouse = {
             after = [
               "orbitae-certs.service"
@@ -484,7 +525,7 @@ in
             ];
           };
 
-          orbitae-etcd-join = lib.mkIf (!isSeed) {
+          orbitae-etcd-join = {
             description = "Join the orbitae etcd cluster";
             wantedBy = [ "multi-user.target" ];
             after = [ "orbitae-agent.service" ];
@@ -495,7 +536,7 @@ in
             startLimitIntervalSec = 0;
           };
 
-          orbitae-etcd-advertise = lib.mkIf isSeed {
+          orbitae-etcd-advertise = {
             description = "Advertise the seed's orbitae etcd peer URL on the mesh";
             wantedBy = [ "multi-user.target" ];
             after = [

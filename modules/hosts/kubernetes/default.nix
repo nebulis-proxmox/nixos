@@ -81,6 +81,15 @@
         answers. The others only join (they wait for the API).
       '';
     };
+    bootstrapMarker = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        orbitae mode, control planes: decide at boot instead. A control plane
+        runs `kubeadm init` if this file exists, and joins otherwise (the
+        installer writes it only when no fleet exists).
+      '';
+    };
     podSubnet = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;

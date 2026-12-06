@@ -8,8 +8,11 @@
 #   /etc/ssh/<host>                        its agenix identity (from secrets/<host>.age)
 #   /var/lib/orbitae-secrets/join-token    a one-time mesh join token, minted
 #                                          through the lighthouse endpoint with
-#                                          the admin token (not for the seed:
-#                                          it mints its own)
+#                                          the admin token
+# except for the seed when no fleet answers behind the endpoint: it gets
+#   /var/lib/orbitae-secrets/bootstrap     start a new fleet (etcd, kubeadm
+#                                          init); it mints its own token
+# A seed reinstalled into a running fleet joins it like any lighthouse.
 # The user, if not root, needs passwordless sudo.
 set -euo pipefail
 
@@ -58,7 +61,44 @@ install -d -m 755 "$temp/etc/ssh"
 (cd secrets && nix run github:ryantm/agenix -- -d "$hostname.age") >"$temp/etc/ssh/$hostname"
 chmod 600 "$temp/etc/ssh/$hostname"
 
-if [ "$hostname" != "$seed" ]; then
+# Is there a fleet behind the endpoint? 0: yes, 1: no (nothing listens, or no
+# tunnel connector: Cloudflare's 530), 2: can't tell (a connector whose
+# lighthouse doesn't answer).
+fleet() {
+    local code
+    code=$(curl -s ${curl_ca[@]+"${curl_ca[@]}"} -o /dev/null -w '%{http_code}' --max-time 15 \
+        "$endpoint/readyz" || true)
+    case $code in
+    000 | 530) return 1 ;;
+    502 | 504) return 2 ;;
+    *) return 0 ;;
+    esac
+}
+
+bootstrap=false
+if [ "$hostname" = "$seed" ]; then
+    # Only a fleet that stays absent for half a minute counts as none:
+    # bootstrapping next to a live one would start a second fleet.
+    absent=0
+    for attempt in $(seq 30); do
+        status=0
+        fleet || status=$?
+        case $status in
+        0) absent=0; break ;;
+        1) absent=$((absent + 1)) ;;
+        2) absent=0 ;;
+        esac
+        [ "$absent" -ge 4 ] && { bootstrap=true; break; }
+        [ "$attempt" = 30 ] && { echo "can't tell whether a fleet runs behind $endpoint" >&2; exit 1; }
+        sleep 10
+    done
+fi
+
+if $bootstrap; then
+    echo "no fleet behind $endpoint: $hostname bootstraps a new one"
+    install -d -m 700 "$temp/var/lib/orbitae-secrets"
+    touch "$temp/var/lib/orbitae-secrets/bootstrap"
+else
     # The endpoint answers once the seed is installed and up: retry until then.
     echo "minting a $role join token through $endpoint"
     install -d -m 700 "$temp/var/lib/orbitae-secrets"

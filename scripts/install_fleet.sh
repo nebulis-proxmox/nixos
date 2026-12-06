@@ -33,17 +33,19 @@ for arg in "$@"; do
 done
 
 # A running fleet must not meet the new seed: the endpoint (a tunnel all
-# lighthouses serve) would lead to old lighthouses, and old agents would
-# announce stale records (same mesh CA). Stop the mesh on every other target
-# first; best effort (a fresh machine has nothing to stop).
+# lighthouses serve, the old seed included) would lead to old lighthouses,
+# the installer would take the fleet for alive and join it instead of
+# bootstrapping, and old agents would announce stale records (same mesh CA).
+# Stop the mesh on every target first; best effort (a fresh machine has
+# nothing to stop; the host keys are about to change anyway).
 for arg in "$@"; do
-    [ "${arg%%=*}" = "$seed" ] && continue
     target=${arg#*=} port=22
     if [[ $target =~ ^(.*):([0-9]+)$ ]]; then
         target=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
     fi
     [[ $target == *@* ]] || target="root@$target"
-    ssh -p "$port" -o ConnectTimeout=10 -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$target" \
+    ssh -p "$port" -o ConnectTimeout=10 -o BatchMode=yes \
+        -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$target" \
         'units="cloudflared-tunnel-*.service orbitae-agent.service orbitae-lighthouse.service"
          if [ "$(id -u)" = 0 ]; then systemctl stop $units; else sudo systemctl stop $units; fi' \
         </dev/null >/dev/null 2>&1 && echo "stopped the mesh on ${arg%%=*}" || true

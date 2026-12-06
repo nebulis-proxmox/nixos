@@ -103,6 +103,39 @@ let
     done
   '';
 
+  marker = cfg.bootstrapMarker;
+
+  # orbitae mode: a reinstalled host comes back under its old name. Its old
+  # node object and, for a control plane, its old member of Kubernetes' etcd
+  # (dead, with a stale peer URL) would block or weaken the join: remove them.
+  # This host has no kubelet.conf yet, so anything of its name is stale.
+  removeStale = ''
+    kc="kubectl --kubeconfig=/etc/kubernetes/temp.conf"
+    name=$(cat /proc/sys/kernel/hostname)
+    if $kc get node "$name" >/dev/null 2>&1; then
+      echo "removing the stale node $name"
+      $kc delete node "$name"
+    fi
+    ${lib.optionalString isControlPlane ''
+      etcd_pod=$($kc -n kube-system get pods -l component=etcd \
+        --field-selector status.phase=Running -o name | grep -v "/etcd-$name$" | head -n1 || true)
+      if [ -n "$etcd_pod" ]; then
+        etcdctl() {
+          $kc -n kube-system exec "$etcd_pod" -- etcdctl \
+            --endpoints https://127.0.0.1:2379 \
+            --cacert /etc/kubernetes/pki/etcd/ca.crt \
+            --cert /etc/kubernetes/pki/etcd/healthcheck-client.crt \
+            --key /etc/kubernetes/pki/etcd/healthcheck-client.key "$@"
+        }
+        etcdctl member list | awk -F', ' -v n="$name" '$3 == n {print $1}' |
+          while read -r id; do
+            echo "removing the stale Kubernetes etcd member $id ($name)"
+            etcdctl member remove "$id"
+          done
+      fi
+    ''}
+  '';
+
   # orbitae mode: control planes come and go; wait for one instead of failing.
   waitForApi = lib.optionalString isOrbitae ''
     until ${clusterTestCommand}; do
@@ -311,7 +344,7 @@ in
 
       systemd.services = (
         lib.mkMerge [
-          (lib.mkIf (isControlPlane && (!isOrbitae || cfg.bootstrap)) ({
+          (lib.mkIf (isControlPlane && (!isOrbitae || cfg.bootstrap || marker != null)) ({
             init-kubernetes-cluster = {
               path = [
                 pkgs.openssl
@@ -331,7 +364,10 @@ in
               after = [ "crio.service" ] ++ afterUnits;
               wants = afterUnits;
               # Configured nodes start their kubelet; nothing to do here.
-              unitConfig.ConditionPathExists = "!/etc/kubernetes/kubelet.conf";
+              unitConfig.ConditionPathExists = [
+                "!/etc/kubernetes/kubelet.conf"
+              ]
+              ++ lib.optional (marker != null) marker;
               wantedBy = [ "multi-user.target" ];
               enableStrictShellChecks = true;
 
@@ -442,7 +478,10 @@ in
               ]
               ++ afterUnits;
               wants = afterUnits;
-              unitConfig.ConditionPathExists = "!/etc/kubernetes/kubelet.conf";
+              unitConfig.ConditionPathExists = [
+                "!/etc/kubernetes/kubelet.conf"
+              ]
+              ++ lib.optional (marker != null) "!${marker}";
               wantedBy = [ "multi-user.target" ];
               enableStrictShellChecks = true;
 
@@ -491,6 +530,7 @@ in
                   if ${clusterTestCommand}; then
                     ${mkTempSuperAdminKubeconfig}
 
+                    ${lib.optionalString isOrbitae removeStale}
                     token=$(kubeadm token create --kubeconfig=/etc/kubernetes/temp.conf)
                     caCertHash=$(openssl x509 -pubkey -in /etc/kubernetes/pki/ca.crt | openssl ec -pubin -outform der | openssl dgst -sha256 -hex | sed 's/^.* //')
 

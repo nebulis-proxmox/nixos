@@ -16,13 +16,11 @@ in
   # (mesh IPs, the other lighthouses, etcd members, Kubernetes API backends)
   # is discovered through the orbitae mesh.
   #
-  # Until the Cloudflare tunnel exists, the endpoint is the seed's own
-  # address. To move behind the tunnel (see README.md):
-  #   endpoint = "https://lhs.nebulis.dev";
-  #   tunnel.id = "<tunnel UUID>";
+  # A Cloudflare tunnel that every lighthouse serves (README.md).
   config.inventory.orbitae = {
     seed = "lh-nbg1";
-    endpoint = "https://78.18.1.212:8443";
+    endpoint = "https://lhs.nebulis.dev";
+    tunnel.id = "2967a336-6baa-4d11-8f53-120a4b214e04";
   };
 
   config.inventory.hosts = {

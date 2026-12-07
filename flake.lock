@@ -313,17 +313,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796565231,
-        "narHash": "sha256-faGK8EQWX81w1+f3dYWMa954ie9vkzQeC2eHx+BTzr0=",
-        "ref": "refs/heads/main",
-        "rev": "5ce6a0e3d9819e96e4610088fdfff3c880539d60",
-        "revCount": 11,
-        "type": "git",
-        "url": "file:///Users/nwmqpa/Workspace/Perso/Vibecoded/orbitae"
+        "lastModified": 1796575294,
+        "narHash": "sha256-HBcql9yaJKvJMbGgJZ2cHcFb6qjmrIZxTu/0YGqYgfI=",
+        "owner": "nwmqpa-vibecoded",
+        "repo": "orbitae",
+        "rev": "cb55e9a43f76b05a71a09f32e02f93979a8af1bc",
+        "type": "github"
       },
       "original": {
-        "type": "git",
-        "url": "file:///Users/nwmqpa/Workspace/Perso/Vibecoded/orbitae"
+        "owner": "nwmqpa-vibecoded",
+        "repo": "orbitae",
+        "type": "github"
       }
     },
     "root": {

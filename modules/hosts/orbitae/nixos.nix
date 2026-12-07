@@ -345,6 +345,9 @@ in
     lib.mkMerge [
       {
         services.orbitae = {
+          # The release binary, patched for NixOS: nothing compiles on the
+          # host (a Rust build in the installer's RAM was slow and flaky).
+          package = inputs.orbitae.packages.${pkgs.stdenv.hostPlatform.system}.orbitae-bin;
           enroll = {
             enable = true;
             roles = [ role ];

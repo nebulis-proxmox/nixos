@@ -23,7 +23,7 @@
     nix-index-database.inputs.nixpkgs.follows = "nixpkgs";
     tailscale-vips-looback.url = "github:nebulis-proxmox/tailscale-vips-loopback";
     # The mesh: services.orbitae (nixosModules.mesh) and pkgs.orbitae.
-    orbitae.url = "git+file:///Users/nwmqpa/Workspace/Perso/Vibecoded/orbitae";
+    orbitae.url = "github:nwmqpa-vibecoded/orbitae";
     orbitae.inputs.nixpkgs.follows = "nixpkgs";
   };
 

@@ -65,27 +65,6 @@
         "type": "github"
       }
     },
-    "disko_2": {
-      "inputs": {
-        "nixpkgs": [
-          "orbitae",
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1796026689,
-        "narHash": "sha256-D95UsazXHYGv3cCKoiKAdkWttY+IewbtrCy1IB/b7rQ=",
-        "owner": "nix-community",
-        "repo": "disko",
-        "rev": "b4b178f363e2e301a6137d734414b1c0182690aa",
-        "type": "github"
-      },
-      "original": {
-        "owner": "nix-community",
-        "repo": "disko",
-        "type": "github"
-      }
-    },
     "flake-utils": {
       "inputs": {
         "systems": [
@@ -307,17 +286,16 @@
     },
     "orbitae": {
       "inputs": {
-        "disko": "disko_2",
         "nixpkgs": [
           "nixpkgs"
         ]
       },
       "locked": {
-        "lastModified": 1796575294,
-        "narHash": "sha256-HBcql9yaJKvJMbGgJZ2cHcFb6qjmrIZxTu/0YGqYgfI=",
+        "lastModified": 1796576407,
+        "narHash": "sha256-qhSybWzufA9WIYzmWFK3/yybEhVLvjPe3piMxGXYy/M=",
         "owner": "nwmqpa-vibecoded",
         "repo": "orbitae",
-        "rev": "cb55e9a43f76b05a71a09f32e02f93979a8af1bc",
+        "rev": "c5b8ef5465365b4a154f99b122b3340f338aeb3f",
         "type": "github"
       },
       "original": {

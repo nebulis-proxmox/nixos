@@ -81,6 +81,102 @@ and deploy the lighthouses first (they bring the tunnel up), then the other
 hosts. Nodes forget a lighthouse CA saved at an earlier enrolment, so they
 trust Cloudflare's certificate.
 
+## Operations
+
+Day-2 tasks. The commands are part of the host configuration, so they exist on
+the hosts that need them; nothing is copied there by hand.
+
+### Ship a new orbitae
+
+```bash
+# in the orbitae repository, with the version in Cargo.toml committed on main:
+scripts/release.sh v0.1.1        # checks, tag, build, release, hash pin
+
+# here:
+./scripts/bump_orbitae.sh        # takes it into flake.lock, checks every host evaluates
+git commit flake.lock
+./scripts/deploy_fleet.sh --via <a lighthouse> \
+    lh-hel1=<addr> lh-fsn1=<addr> qemu-home=127.0.0.1:2222 lh-nbg1=<addr>
+```
+
+`deploy_fleet.sh` switches one host at a time, in the order given (workers
+first, the control plane last), and waits for every Kubernetes node to be Ready
+before the next; it stops at the first host that doesn't come back.
+
+### Remove a node
+
+On a lighthouse that stays:
+
+```bash
+ssh root@<lighthouse> orbitae-remove-node <name>          # prints the plan
+ssh root@<lighthouse> orbitae-remove-node --yes <name>    # applies it
+# the node is already offline and gone from the registry: add --ip <its mesh IP>
+```
+
+It drains and deletes the Kubernetes node, removes its Kubernetes and
+orbitae-etcd members (control planes), and deletes its mesh allocation, so it
+can no longer renew or announce. Then power the machine off and delete its
+line from `inventory.nix`. Its certificate lapses on its own (30 days); its
+existing tunnels persist until the other nodes' records of it expire, which is
+why the machine must go offline.
+
+### Kubernetes certificates
+
+kubeadm certificates last a year (the CAs, nine). Every control plane renews
+them by itself: a weekly timer (`kubeadm-certs-renew`) checks and, when one
+expires within 60 days, runs `kubeadm certs renew all` and restarts the
+control-plane pods. Do it now, or look first:
+
+```bash
+ssh root@<control plane> nebulis-k8s-certs-renew --force
+ssh root@<control plane> kubeadm certs check-expiration
+```
+
+With a single control plane the API is down for a minute while its pods
+restart; workloads keep running. The mesh CA expires in December 2031 (the
+lighthouse TLS and etcd CAs in 2036): rotating a CA isn't supported yet
+(orbitae trusts one mesh CA), so plan a fleet reinstall or a CA change before
+then.
+
+### Kubernetes upgrades
+
+NixOS owns the binaries: bump nixpkgs, switch every host, then move the
+cluster components one node at a time, control planes first:
+
+```bash
+ssh root@<node> nebulis-k8s-upgrade          # prints the plan (kubeadm upgrade plan on a control plane)
+ssh root@<node> nebulis-k8s-upgrade --yes
+```
+
+The first control plane to run it does `kubeadm upgrade apply`; the others and
+the workers `kubeadm upgrade node`. Read the Kubernetes release notes first:
+`kubeadm` supports one minor version at a time.
+
+### Rotate the admin token
+
+The token that mints join tokens (`POST /v1/tokens`, used by the installer)
+lives in `secrets/orbitae-admin-token.age`. Rotate it after anyone who could
+read it leaves, or on a schedule:
+
+```bash
+./scripts/rotate_admin_token.sh lh-nbg1=78.18.1.212      # every lighthouse
+git add secrets/orbitae-admin-token.age && git commit
+```
+
+It encrypts a new random token, switches each lighthouse (the changed file
+restarts it) and checks that the new token works and the old one is refused.
+
+### Who can decrypt what
+
+`secrets/agenix-rules.nix` lists the lighthouses: they (and the admins) can
+decrypt the mesh, TLS and etcd CA keys, the admin token and the tunnel
+credentials. Keep that list equal to the lighthouses in `inventory.nix`, and
+run `cd secrets && nix run github:ryantm/agenix -- -r` after changing it.
+Note that every Kubernetes node, workers included, can decrypt
+`ca-kubernetes.key`: the upstream join flow mints a short-lived admin
+kubeconfig from it. A compromised worker can therefore forge Kubernetes
+credentials; changing that needs a different join mechanism.
+
 ## Manipulating users
 
 ```bash

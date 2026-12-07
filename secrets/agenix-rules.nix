@@ -25,14 +25,17 @@ let
     mzlapqMain
   ];
 
-  # orbitae lighthouses; also the Kubernetes control plane.
+  # orbitae lighthouses; also the Kubernetes control plane. Keep in step with
+  # the roles in inventory.nix: whoever is listed here can decrypt the mesh,
+  # TLS and etcd CA keys, the admin token and the tunnel credentials, so a
+  # worker must not be (rekey with `cd secrets && agenix -r` after a change).
   lighthouses = [
     lh-nbg1
-    lh-hel1
-    lh-fsn1
   ];
 
   workers = [
+    lh-hel1
+    lh-fsn1
     qemu-home
   ];
 

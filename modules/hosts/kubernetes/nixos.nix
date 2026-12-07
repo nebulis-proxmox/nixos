@@ -821,6 +821,129 @@ in
         };
       }
     ))
+    # Day-2 operations.
+    (lib.mkIf cfg.enable (
+      let
+        k8s = pkgs.unstable.kubernetes;
+
+        # `nebulis-k8s-upgrade [--yes]`: after a switch brought new Kubernetes
+        # binaries (a nixpkgs bump), moves this node's cluster components to
+        # them: the first control plane runs `kubeadm upgrade apply`, the
+        # others and the workers `kubeadm upgrade node`. Go one node at a
+        # time, control planes first. Prints the plan unless --yes.
+        upgrade = pkgs.writeShellApplication {
+          name = "nebulis-k8s-upgrade";
+          runtimeInputs = [
+            k8s
+            pkgs.coreutils
+            pkgs.gnugrep
+            pkgs.gnused
+            pkgs.gawk
+            pkgs.jq
+            pkgs.systemd
+          ];
+          text = ''
+            apply=0
+            [ "''${1:-}" = --yes ] && apply=1
+            want=$(kubeadm version -o short)
+            node=$(cat /proc/sys/kernel/hostname)
+            run() { if [ $apply = 1 ]; then "$@"; else echo "  would run: $*"; fi; }
+            echo "kubeadm $want on $node"
+            ${
+              if isControlPlane then
+                ''
+                  kc() { kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
+                  have=$(kc -n kube-system get pod "kube-apiserver-$node" \
+                    -o jsonpath='{.spec.containers[0].image}' | sed 's/.*://')
+                  cluster=$(kc get --raw /version | jq -r .gitVersion)
+                  echo "this control plane runs $have, the cluster answers $cluster"
+                  if [ "$have" = "$want" ]; then echo "up to date"; exit 0; fi
+                  if [ "$cluster" != "$want" ]; then
+                    echo "first control plane to move:"
+                    if [ $apply = 0 ]; then kubeadm upgrade plan || true; fi
+                    run kubeadm upgrade apply "$want" --yes
+                  else
+                    echo "the cluster is already on $want:"
+                    run kubeadm upgrade node
+                  fi
+                ''
+              else
+                ''
+                  have=$(kubelet --version | awk '{print $2}')
+                  echo "kubelet $have"
+                  run kubeadm upgrade node
+                ''
+            }
+            run systemctl restart kubelet
+          '';
+        };
+      in
+      {
+        environment.systemPackages = [ upgrade ];
+      }
+    ))
+
+    # Control planes renew their kubeadm certificates (valid for a year) and
+    # restart the static pods that load them: weekly, when one expires within
+    # 60 days. `nebulis-k8s-certs-renew --force` does it now. The randomized
+    # delay keeps control planes from restarting together.
+    (lib.mkIf (cfg.enable && isControlPlane) (
+      let
+        renew = pkgs.writeShellApplication {
+          name = "nebulis-k8s-certs-renew";
+          runtimeInputs = [
+            pkgs.unstable.kubernetes
+            pkgs.openssl
+            pkgs.cri-tools
+            pkgs.coreutils
+          ];
+          text = ''
+            force=0
+            [ "''${1:-}" = --force ] && force=1
+            [ -e /etc/kubernetes/manifests/kube-apiserver.yaml ] || { echo "not initialised yet"; exit 0; }
+            soon=0
+            for c in apiserver apiserver-kubelet-client apiserver-etcd-client front-proxy-client \
+              etcd/server etcd/peer etcd/healthcheck-client; do
+              if ! openssl x509 -noout -checkend ${toString (60 * 86400)} -in "/etc/kubernetes/pki/$c.crt" >/dev/null; then
+                echo "$c expires within 60 days"
+                soon=1
+              fi
+            done
+            if [ $soon = 0 ] && [ $force = 0 ]; then
+              echo "nothing expires within 60 days"
+              exit 0
+            fi
+            kubeadm certs renew all
+            # The kubelet recreates a static pod from its manifest once the pod is gone.
+            for c in etcd kube-apiserver kube-controller-manager kube-scheduler; do
+              for pod in $(crictl pods --name "$c-" -q); do
+                crictl stopp "$pod" && crictl rmp "$pod"
+              done
+            done
+            kubeadm certs check-expiration
+          '';
+        };
+      in
+      {
+        environment.systemPackages = [ renew ];
+        systemd.services.kubeadm-certs-renew = {
+          description = "Renew the kubeadm certificates when they near expiry";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = lib.getExe renew;
+          };
+        };
+        systemd.timers.kubeadm-certs-renew = {
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = "weekly";
+            RandomizedDelaySec = "2d";
+            Persistent = true;
+          };
+        };
+      }
+    ))
+
     (lib.mkIf (cfg.mode == "tailscale" && (builtins.elem "control-plane" cfg.kind)) {
       nebulis.tailscale = {
         tags = [

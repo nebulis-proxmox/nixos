@@ -173,6 +173,94 @@ let
     ETCDCTL_COMMAND_TIMEOUT = "15s";
   };
 
+  # `orbitae-remove-node <name>`, on a lighthouse that stays: retires a node.
+  # Kubernetes (drain, delete the node and, for a control plane, its etcd
+  # member), orbitae-etcd (a lighthouse's member) and the mesh allocation
+  # (the node can no longer renew or announce; its certificate lapses with
+  # `--cert-days`). Prints the plan unless --yes.
+  removeNode = pkgs.writeShellApplication {
+    name = "orbitae-remove-node";
+    runtimeInputs = runtimeInputs ++ [
+      pkgs.etcd
+      pkgs.kubectl
+    ];
+    text = ''
+      usage() { echo "usage: orbitae-remove-node [--yes] [--ip <mesh ip>] <node name>" >&2; exit 2; }
+      apply=0 ip="" name=""
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --yes) apply=1 ;;
+          --ip) ip=''${2:?}; shift ;;
+          -*) usage ;;
+          *) [ -z "$name" ] || usage; name=$1 ;;
+        esac
+        shift
+      done
+      [ -n "$name" ] || usage
+      [ "$name" != "${host}" ] || { echo "this is $name: run it on another lighthouse" >&2; exit 1; }
+
+      export ETCDCTL_ENDPOINTS=http://127.0.0.1:${toString etcdPorts.client}
+      kc() { kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
+      run() { if [ $apply = 1 ]; then "$@"; else echo "  would run: $*"; fi; }
+      [ $apply = 1 ] || echo "plan for $name (nothing changes without --yes):"
+
+      # The mesh registry knows names; the allocation store only IPs.
+      roles=""
+      if line=$(orbitae peers --lighthouse ${endpoint} | awk -v n="$name" '$1 == n'); [ -n "$line" ]; then
+        ip=$(echo "$line" | awk '{print $2}')
+        roles=$(echo "$line" | awk '{print $3}')
+      fi
+      if [ -z "$ip" ]; then
+        echo "$name is not in the mesh registry (offline for a while?): pass its mesh IP with --ip" >&2
+        exit 1
+      fi
+      echo "node $name, mesh IP $ip, roles ''${roles:-unknown}"
+
+      echo "1. Kubernetes node"
+      if kc get node "$name" >/dev/null 2>&1; then
+        run kc drain "$name" --ignore-daemonsets --delete-emptydir-data --force --timeout=120s || echo "  drain incomplete, deleting anyway"
+        run kc delete node "$name"
+      else
+        echo "  no such node"
+      fi
+
+      echo "2. Kubernetes etcd member"
+      pod=$(kc -n kube-system get pods -l component=etcd --field-selector status.phase=Running -o name |
+        grep -v "/etcd-$name$" | head -n1 || true)
+      if [ -n "$pod" ]; then
+        ketcd() {
+          kc -n kube-system exec "$pod" -- etcdctl --endpoints https://127.0.0.1:2379 \
+            --cacert /etc/kubernetes/pki/etcd/ca.crt \
+            --cert /etc/kubernetes/pki/etcd/healthcheck-client.crt \
+            --key /etc/kubernetes/pki/etcd/healthcheck-client.key "$@"
+        }
+        id=$(ketcd member list | awk -F', ' -v n="$name" '$3 == n {print $1}')
+        if [ -n "$id" ]; then run ketcd member remove "$id"; else echo "  not a member"; fi
+      else
+        echo "  no other etcd pod to ask"
+      fi
+
+      echo "3. orbitae-etcd member"
+      id=$(etcdctl member list | awk -F', ' -v n="$name" '$3 == n {print $1}')
+      if [ -n "$id" ]; then run etcdctl member remove "$id"; else echo "  not a member"; fi
+
+      echo "4. mesh allocation $ip"
+      ident=$(etcdctl get "/orbitae/alloc/by-ip/$ip" --print-value-only)
+      if [ -n "$ident" ]; then
+        run etcdctl del "/orbitae/alloc/by-ip/$ip"
+        run etcdctl del "/orbitae/alloc/by-id/$ident"
+      else
+        echo "  no allocation (already revoked)"
+      fi
+
+      if [ $apply = 1 ]; then
+        echo "done: power the machine off, and remove it from inventory.nix"
+      else
+        echo "run again with --yes to apply"
+      fi
+    '';
+  };
+
   etcdScript = pkgs.writeShellApplication {
     name = "orbitae-etcd";
     inherit runtimeInputs;
@@ -463,7 +551,10 @@ in
               };
             };
 
-        environment.systemPackages = [ pkgs.etcd ];
+        environment.systemPackages = [
+          pkgs.etcd
+          removeNode
+        ];
         environment.variables = etcdctlEnv // {
           ETCDCTL_ENDPOINTS = "http://127.0.0.1:${toString etcdPorts.client}";
         };
@@ -526,6 +617,9 @@ in
               "orbitae-certs.service"
               "orbitae-etcd.service"
             ];
+            # The token is read at start: a rotated one (a new ciphertext)
+            # restarts the lighthouse on the next switch.
+            restartTriggers = [ (inputs.self + "/secrets/orbitae-admin-token.age") ];
           };
 
           orbitae-etcd-join = {

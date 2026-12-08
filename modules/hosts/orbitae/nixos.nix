@@ -454,6 +454,8 @@ in
           };
         };
 
+        nebulis.monitoring.enable = lib.mkDefault true;
+
         nebulis.kubernetes = {
           enable = true;
           mode = "orbitae";

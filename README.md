@@ -152,6 +152,15 @@ The first control plane to run it does `kubeadm upgrade apply`; the others and
 the workers `kubeadm upgrade node`. Read the Kubernetes release notes first:
 `kubeadm` supports one minor version at a time.
 
+### Monitoring
+
+Every host serves Prometheus metrics (`nebulis.monitoring`): node_exporter on 9100, the orbitae agent on 9587, the lighthouse on 9586. No public port is opened; scrape the mesh IPs from a host or a pod. What to alert on is in the orbitae README ("Monitoring and restarts"). No Prometheus server or alert rules are deployed here.
+
+```sh
+# on any node
+curl -s http://10.100.0.1:9586/metrics | grep ^orbitae_
+```
+
 ### Rotate the admin token
 
 The token that mints join tokens (`POST /v1/tokens`, used by the installer)

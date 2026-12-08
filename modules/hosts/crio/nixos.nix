@@ -10,10 +10,12 @@ in
 {
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
-      environment.systemPackages = with pkgs; [
-        cri-o
-        cri-tools
-        cni
+      environment.systemPackages = [
+        # From the same nixpkgs as Kubernetes: their minor versions move
+        # together.
+        pkgs.unstable.cri-o
+        pkgs.cri-tools
+        pkgs.cni
       ];
 
       environment.etc = {
@@ -59,7 +61,7 @@ in
 
       systemd.services.crio = {
         path = [
-          pkgs.cri-o
+          pkgs.unstable.cri-o
           pkgs.mount
           pkgs.coreutils
           pkgs.cni-plugins
@@ -86,7 +88,7 @@ in
           RestartSec = 10;
           WatchdogSec = "60s";
           ExecStart = ''
-            ${pkgs.cri-o}/bin/crio \
+            ${pkgs.unstable.cri-o}/bin/crio \
               --cni-plugin-dir=/opt/cni/bin \
               --cni-plugin-dir=${lib.getBin pkgs.cni-plugins}/bin \
               $CRIO_CONFIG_OPTIONS \

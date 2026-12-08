@@ -4,6 +4,10 @@
 # must be Ready again before the next. Builds on the target, like the
 # installer. Stops at the first host that doesn't come back.
 #
+# When the switch brings a new Kubernetes version, the lighthouses (control
+# planes) go first whatever the order given, and each host's automatic
+# upgrade (kubeadm-upgrade.service) must finish before the next.
+#
 #   scripts/deploy_fleet.sh --via <lighthouse> <host>=<[user@]address[:port]> ...
 #   scripts/deploy_fleet.sh --via 78.18.1.212 lh-hel1=2.29.187.87 lh-fsn1=91.99.148.24 \
 #       qemu-home=127.0.0.1:2222 lh-nbg1=78.18.1.212
@@ -26,6 +30,29 @@ ready() { # every node Ready, and at least $total of them
 
 for arg in "$@"; do
     [[ $arg == *=* ]] || { echo "not <host>=<target>: $arg" >&2; exit 1; }
+done
+
+# A Kubernetes version change: control planes first (workers wait for them,
+# and a kubelet must not be newer than the API server for longer than that).
+config() { nix eval --raw ".#nixosConfigurations.\"$1\".$2" 2>/dev/null; }
+running=$(ssh "${ssh_opts[@]}" "root@$via" \
+    'kubectl --kubeconfig /etc/kubernetes/admin.conf get --raw /version' | jq -r .gitVersion)
+wanted=v$(config "${1%%=*}" pkgs.unstable.kubernetes.version)
+if [ "$running" != "$wanted" ]; then
+    echo "Kubernetes $running -> $wanted: control planes first"
+    first=() rest=()
+    for arg in "$@"; do
+        if [ "$(config "${arg%%=*}" "config.inventory.hosts.\"${arg%%=*}\".orbitae.role")" = lighthouse ]; then
+            first+=("$arg")
+        else
+            rest+=("$arg")
+        fi
+    done
+    set -- ${first[@]+"${first[@]}"} ${rest[@]+"${rest[@]}"}
+fi
+
+for arg in "$@"; do
+    [[ $arg == *=* ]] || { echo "not <host>=<target>: $arg" >&2; exit 1; }
     host=${arg%%=*} target=${arg#*=} port=22
     if [[ $target =~ ^(.*):([0-9]+)$ ]]; then
         target=${BASH_REMATCH[1]} port=${BASH_REMATCH[2]}
@@ -36,6 +63,19 @@ for arg in "$@"; do
     NIX_SSHOPTS="-p $port -o StrictHostKeyChecking=accept-new" \
         nix run nixpkgs#nixos-rebuild -- switch --flake ".#$host" \
         --target-host "$target" --build-host "$target" --no-reexec 2>&1 | tail -n 3
+    # The upgrade runs on after the switch: wait for it to finish (no such
+    # unit, "dead": not a Kubernetes node, or autoUpgrade is off).
+    state=
+    for _ in $(seq 120); do
+        state=$(ssh "${ssh_opts[@]}" -p "$port" "$target" \
+            systemctl show -p SubState --value kubeadm-upgrade.service 2>/dev/null || true)
+        case $state in exited | dead | failed) break ;; esac
+        sleep 10
+    done
+    case $state in
+    exited | dead) ;;
+    *) echo "$host: kubeadm-upgrade is '$state' (journalctl -u kubeadm-upgrade); stopping" >&2; exit 1 ;;
+    esac
     for _ in $(seq 60); do
         ready && break
         sleep 5

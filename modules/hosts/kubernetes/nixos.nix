@@ -826,11 +826,15 @@ in
       let
         k8s = pkgs.unstable.kubernetes;
 
-        # `nebulis-k8s-upgrade [--yes]`: after a switch brought new Kubernetes
-        # binaries (a nixpkgs bump), moves this node's cluster components to
-        # them: the first control plane runs `kubeadm upgrade apply`, the
-        # others and the workers `kubeadm upgrade node`. Go one node at a
-        # time, control planes first. Prints the plan unless --yes.
+        # Moves this node's cluster components to the Kubernetes binaries the
+        # system has (a nixpkgs bump). The kubeadm-upgrade service runs it
+        # after a switch or a boot; by hand, `nebulis-k8s-upgrade` prints
+        # what it would do and --yes does it.
+        #
+        # The first control plane to move runs `kubeadm upgrade apply`, the
+        # others `kubeadm upgrade node`. Workers wait until the API server is
+        # at their version, then `kubeadm upgrade node`. One minor version at
+        # a time, never backwards (exit 3: not retried).
         upgrade = pkgs.writeShellApplication {
           name = "nebulis-k8s-upgrade";
           runtimeInputs = [
@@ -838,48 +842,107 @@ in
             pkgs.coreutils
             pkgs.gnugrep
             pkgs.gnused
-            pkgs.gawk
             pkgs.jq
             pkgs.systemd
+            pkgs.cri-tools
           ];
           text = ''
             apply=0
             [ "''${1:-}" = --yes ] && apply=1
-            want=$(kubeadm version -o short)
-            node=$(cat /proc/sys/kernel/hostname)
             run() { if [ $apply = 1 ]; then "$@"; else echo "  would run: $*"; fi; }
-            echo "kubeadm $want on $node"
+            [ -e /etc/kubernetes/kubelet.conf ] || { echo "not part of a cluster yet"; exit 0; }
+            want=$(kubeadm version -o short)
+            state=/var/lib/kubelet
+
+            older() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
+            minor() { local v=''${1#v1.}; echo "''${v%%.*}"; }
+            check_step() { # from
+              if [ "$(minor "$want")" -lt "$(minor "$1")" ]; then
+                echo "refusing to go back from $1 to $want" >&2; exit 3
+              fi
+              if [ "$(minor "$want")" -gt $(($(minor "$1") + 1)) ]; then
+                echo "refusing to skip a minor version: $1 to $want" >&2; exit 3
+              fi
+            }
+            api_version() { kubectl --kubeconfig "$1" get --raw /version 2>/dev/null | jq -r .gitVersion; }
             ${
               if isControlPlane then
                 ''
-                  kc() { kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
-                  have=$(kc -n kube-system get pod "kube-apiserver-$node" \
-                    -o jsonpath='{.spec.containers[0].image}' | sed 's/.*://')
-                  cluster=$(kc get --raw /version | jq -r .gitVersion)
-                  echo "this control plane runs $have, the cluster answers $cluster"
-                  if [ "$have" = "$want" ]; then echo "up to date"; exit 0; fi
-                  if [ "$cluster" != "$want" ]; then
-                    echo "first control plane to move:"
-                    if [ $apply = 0 ]; then kubeadm upgrade plan || true; fi
-                    run kubeadm upgrade apply "$want" --yes
-                  else
-                    echo "the cluster is already on $want:"
-                    run kubeadm upgrade node
+                  node=$(cat /proc/sys/kernel/hostname)
+                  conf=/etc/kubernetes/admin.conf
+                  kc() { kubectl --kubeconfig $conf "$@"; }
+                  have=$(sed -n 's/.*image: .*kube-apiserver:\(v[0-9.]*\).*/\1/p' \
+                    /etc/kubernetes/manifests/kube-apiserver.yaml)
+                  until cm=$(kc -n kube-system get cm kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' 2>/dev/null); do
+                    echo "waiting for the API server"; sleep 10
+                  done
+                  cluster=$(sed -n 's/^kubernetesVersion: v\{0,1\}/v/p' <<<"$cm")
+                  echo "kubeadm $want; this control plane runs $have, the cluster is configured for $cluster"
+                  if [ "$have" = "$want" ] && [ "$cluster" = "$want" ] && [ ! -e $state/nebulis-upgrading ]; then
+                    echo "up to date"; exit 0
                   fi
+                  check_step "$cluster"
+                  others=$(kc -n kube-system get pods -l component=kube-apiserver -o json |
+                    jq -r --arg me "$node" --arg v ":$want" \
+                      '[.items[] | select(.spec.nodeName != $me) | .spec.containers[0].image | select(endswith($v))] | length')
+                  if [ "$others" -gt 0 ] && [ ! -e $state/nebulis-upgrading ]; then
+                    run kubeadm upgrade node
+                  else
+                    # Kept until it succeeds: a retry must apply again, even
+                    # if the static pods already moved.
+                    run touch $state/nebulis-upgrading
+                    run kubeadm upgrade apply "$want" --yes
+                  fi
+                  run rm -f $state/nebulis-upgrading
+                  run systemctl restart kubelet
                 ''
               else
                 ''
-                  have=$(kubelet --version | awk '{print $2}')
-                  echo "kubelet $have"
+                  conf=/etc/kubernetes/kubelet.conf
+                  if [ "$(cat $state/nebulis-upgraded 2>/dev/null)" = "$want" ]; then
+                    echo "up to date ($want)"; exit 0
+                  fi
+                  while :; do
+                    cluster=$(api_version $conf || true)
+                    if [ -n "$cluster" ] && ! older "$cluster" "$want"; then break; fi
+                    echo "waiting for the control plane to reach $want (now: ''${cluster:-no answer})"
+                    [ $apply = 1 ] || break
+                    sleep 15
+                  done
+                  before=$(sha256sum $state/config.yaml)
                   run kubeadm upgrade node
+                  [ "$(sha256sum $state/config.yaml)" = "$before" ] || run systemctl restart kubelet
+                  [ $apply = 0 ] || echo "$want" >$state/nebulis-upgraded
                 ''
             }
-            run systemctl restart kubelet
           '';
         };
       in
       {
         environment.systemPackages = [ upgrade ];
+
+        # Its definition names the kubeadm it runs, so a switch that changes
+        # the Kubernetes version restarts it. Type=simple: the switch doesn't
+        # wait (a worker may be waiting for the control plane).
+        systemd.services.kubeadm-upgrade = lib.mkIf cfg.autoUpgrade {
+          description = "Move this node to the system's Kubernetes version";
+          wantedBy = [ "multi-user.target" ];
+          after = [
+            "crio.service"
+            "kubelet.service"
+            "network-online.target"
+          ];
+          wants = [ "network-online.target" ];
+          startLimitIntervalSec = 0;
+          serviceConfig = {
+            Type = "simple";
+            RemainAfterExit = true;
+            ExecStart = "${lib.getExe upgrade} --yes";
+            Restart = "on-failure";
+            RestartSec = 30;
+            RestartPreventExitStatus = 3;
+          };
+        };
       }
     ))
 

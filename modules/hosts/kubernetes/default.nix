@@ -59,6 +59,15 @@
         version of kubernetes to install
       '';
     };
+    autoUpgrade = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        After a switch that changes the Kubernetes version, upgrade this
+        node with kubeadm (`kubeadm-upgrade.service`): control planes first,
+        workers wait for them. One minor version at a time.
+      '';
+    };
     apiServerPort = lib.mkOption {
       type = lib.types.int;
       default = 6443;

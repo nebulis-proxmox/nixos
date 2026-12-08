@@ -140,17 +140,28 @@ then.
 
 ### Kubernetes upgrades
 
-NixOS owns the binaries: bump nixpkgs, switch every host, then move the
-cluster components one node at a time, control planes first:
+A switch upgrades the cluster. Bump the nixpkgs that Kubernetes and cri-o come
+from and roll it out; nothing else to run:
 
 ```bash
-ssh root@<node> nebulis-k8s-upgrade          # prints the plan (kubeadm upgrade plan on a control plane)
-ssh root@<node> nebulis-k8s-upgrade --yes
+nix flake update nixpkgs-unstable
+./scripts/deploy_fleet.sh --via <lighthouse ip> <host>=<address> ...
 ```
 
-The first control plane to run it does `kubeadm upgrade apply`; the others and
-the workers `kubeadm upgrade node`. Read the Kubernetes release notes first:
-`kubeadm` supports one minor version at a time.
+`kubeadm-upgrade.service` runs on every node after a switch that changes the
+version: the first control plane does `kubeadm upgrade apply`, other control
+planes `kubeadm upgrade node`, workers wait for the API server to reach their
+version first. `deploy_fleet.sh` switches the control planes first for such a
+change and waits for each upgrade. One minor version at a time, never
+backwards (the unit then fails and changes nothing). Read the Kubernetes
+release notes before bumping, and have a backup.
+
+```bash
+journalctl -u kubeadm-upgrade        # on a node: what it did
+nebulis-k8s-upgrade                  # what it would do (--yes: do it now)
+```
+
+Turn it off with `nebulis.kubernetes.autoUpgrade = false`.
 
 ### Monitoring
 

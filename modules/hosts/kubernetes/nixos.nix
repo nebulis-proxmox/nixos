@@ -608,6 +608,13 @@ in
                 ${mkCertFunction}
                 ${mkKubeconfigFunction}
 
+                # A switch restarts the kubelet, and with it the API server:
+                # give both time, a failure here fails the whole switch.
+                for _ in $(seq 36); do
+                  if systemctl is-active --quiet kubelet.service; then break; fi
+                  sleep 5
+                done
+
                 if ! systemctl is-active --quiet kubelet.service; then
                   echo "Kubernetes cluster is not initialized on this node, failing to relabel."
                   exit 1
@@ -617,6 +624,11 @@ in
                 ${waitForDns}
 
                 clusterAddr="${clusterAddr}"
+
+                for _ in $(seq 36); do
+                  if ${clusterTestCommand}; then break; fi
+                  sleep 5
+                done
 
                 if ${clusterTestCommand}; then
                   ${mkTempSuperAdminKubeconfig}

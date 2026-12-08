@@ -28,6 +28,11 @@ let
 
   # etcdctl reads these too, and refuses a flag that shadows one (a login
   # shell on a lighthouse sets them).
+  # kubeadm picks Kubernetes' etcd version, which moves with Kubernetes:
+  # its snapshots need tools from the same nixpkgs. orbitae-etcd is pkgs.etcd.
+  k8sEtcdctl = lib.getExe' pkgs.unstable.etcd "etcdctl";
+  k8sEtcdutl = lib.getExe' pkgs.unstable.etcd "etcdutl";
+
   cleanEnv = "unset ETCDCTL_ENDPOINTS ETCDCTL_CACERT ETCDCTL_CERT ETCDCTL_KEY";
 
   prepare = pkgs.writeShellApplication {
@@ -42,7 +47,7 @@ let
       install -d -m 0700 ${staging} ${staging}/orbitae
       etcdctl --endpoints=http://127.0.0.1:${toString orbitaeEtcdPorts.client} \
         snapshot save ${staging}/orbitae-etcd.db
-      etcdctl --endpoints=https://127.0.0.1:2379 --cacert=${k8sPki}/ca.crt \
+      ${k8sEtcdctl} --endpoints=https://127.0.0.1:2379 --cacert=${k8sPki}/ca.crt \
         --cert=${k8sPki}/healthcheck-client.crt --key=${k8sPki}/healthcheck-client.key \
         snapshot save ${staging}/kubernetes-etcd.db
       cp -a /var/lib/orbitae/. ${staging}/orbitae/
@@ -93,10 +98,10 @@ let
       for f in orbitae-etcd.db kubernetes-etcd.db orbitae/node.pem orbitae/identity.der; do
         [ -s "$data/$f" ] || { echo "the snapshot has no $f" >&2; exit 1; }
       done
-      for db in orbitae-etcd kubernetes-etcd; do
-        echo "$db:"
-        etcdutl snapshot status "$data/$db.db" -w table
-      done
+      echo "orbitae-etcd:"
+      etcdutl snapshot status "$data/orbitae-etcd.db" -w table
+      echo "kubernetes-etcd:"
+      ${k8sEtcdutl} snapshot status "$data/kubernetes-etcd.db" -w table
       if [ $apply = 0 ]; then
         echo "nothing changed. With --yes: replace both etcds and the mesh identity, then reboot."
         exit 0
@@ -117,7 +122,7 @@ let
 
       mv /var/lib/etcd "/var/lib/etcd.$old"
       # --bump-revision: watchers must not mistake the past for the present.
-      etcdutl snapshot restore "$data/kubernetes-etcd.db" --data-dir /var/lib/etcd \
+      ${k8sEtcdutl} snapshot restore "$data/kubernetes-etcd.db" --data-dir /var/lib/etcd \
         --name ${host} --initial-cluster "${host}=$url" --initial-advertise-peer-urls "$url" \
         --bump-revision 1000000000 --mark-compacted
 

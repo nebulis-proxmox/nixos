@@ -2,7 +2,8 @@
 # Rolling switch of running hosts: one at a time, in the order given (workers
 # first, the control plane last), and after each one every Kubernetes node
 # must be Ready again before the next. Builds on the target, like the
-# installer. Stops at the first host that doesn't come back.
+# installer, downloading what it can from the binary cache rather than from
+# this machine. Stops at the first host that doesn't come back.
 #
 # When the switch brings a new Kubernetes version, the lighthouses (control
 # planes) go first whatever the order given, and each host's automatic
@@ -62,7 +63,7 @@ for arg in "$@"; do
     # The VM's host key changes with every install, and it is on localhost.
     NIX_SSHOPTS="-p $port -o StrictHostKeyChecking=accept-new" \
         nix run nixpkgs#nixos-rebuild -- switch --flake ".#$host" \
-        --target-host "$target" --build-host "$target" --no-reexec 2>&1 | tail -n 3
+        --target-host "$target" --build-host "$target" --no-reexec --use-substitutes 2>&1 | tail -n 3
     # The upgrade runs on after the switch: wait for it to finish (no such
     # unit, "dead": not a Kubernetes node, or autoUpgrade is off).
     state=

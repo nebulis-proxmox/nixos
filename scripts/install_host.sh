@@ -125,6 +125,37 @@ else
     chmod 600 "$temp/var/lib/orbitae-secrets/join-token"
 fi
 
+# An attempt cut off midway leaves the machine in the installer, where its
+# `nix-daemon` can outlive the lost connection and keep the new disk mounted:
+# partitioning then fails on every retry. Clear that first (the installer's
+# host key is a throwaway one).
+clear_leftovers() {
+    ssh -p "$port" -o BatchMode=yes -o ConnectTimeout=10 -o ControlPath=none \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    "root@${target#*@}" 'bash -s' <<'CLEANUP'
+[ "$(cat /proc/sys/kernel/hostname)" = nixos-installer ] || exit 0
+for p in /proc/[0-9]*; do
+    if tr '\0' ' ' <"$p/cmdline" 2>/dev/null | grep -q -- '--store local?root=/mnt'; then
+        echo "killing a leftover of an earlier attempt: ${p#/proc/}"
+        kill -9 "${p#/proc/}" || true
+    fi
+done
+if grep -q ' /mnt[ /]' /proc/mounts; then
+    sleep 2
+    umount -R /mnt && echo "unmounted /mnt"
+fi
+CLEANUP
+}
+# Wait out a network that is still down: skipping this would waste the attempt.
+# (Any other failure, such as no root login yet, is nixos-anywhere's business.)
+for _ in $(seq 30); do
+    out=$(clear_leftovers 2>&1) && status=0 || status=$?
+    [ -z "$out" ] || echo "$out"
+    [ "$status" != 0 ] && grep -q 'ssh: connect to host' <<<"$out" || break
+    echo "waiting to reach $target"
+    sleep 10
+done
+
 nix run github:nix-community/nixos-anywhere -- \
     --build-on remote \
     --extra-files "$temp" \

@@ -9,10 +9,12 @@
 #   /var/lib/orbitae-secrets/join-token    a one-time mesh join token, minted
 #                                          through the lighthouse endpoint with
 #                                          the admin token
-# except for the seed when no fleet answers behind the endpoint: it gets
+# except for the seed when it is the inventory's only lighthouse, or when no
+# fleet answers behind the endpoint: it gets
 #   /var/lib/orbitae-secrets/bootstrap     start a new fleet (etcd, kubeadm
 #                                          init); it mints its own token
-# A seed reinstalled into a running fleet joins it like any lighthouse.
+# Otherwise a seed reinstalled into a running fleet joins it like any
+# lighthouse.
 # The user, if not root, needs passwordless sudo.
 set -euo pipefail
 
@@ -76,7 +78,13 @@ fleet() {
 }
 
 bootstrap=false
-if [ "$hostname" = "$seed" ]; then
+others=$(nix eval ".#nixosConfigurations.\"$hostname\".config.inventory.hosts" --apply \
+    "h: builtins.length (builtins.filter (n: n != \"$seed\" && h.\${n}.orbitae.role == \"lighthouse\") (builtins.attrNames h))" 2>/dev/null)
+if [ "$hostname" = "$seed" ] && [ "$others" = 0 ]; then
+    # Nobody to join: whatever answers the endpoint now is this very machine,
+    # about to be wiped. (Its data comes back with `nebulis-restore`.)
+    bootstrap=true
+elif [ "$hostname" = "$seed" ]; then
     # Only a fleet that stays absent for half a minute counts as none:
     # bootstrapping next to a live one would start a second fleet.
     absent=0
@@ -95,7 +103,7 @@ if [ "$hostname" = "$seed" ]; then
 fi
 
 if $bootstrap; then
-    echo "no fleet behind $endpoint: $hostname bootstraps a new one"
+    echo "$hostname bootstraps a new fleet"
     install -d -m 700 "$temp/var/lib/orbitae-secrets"
     touch "$temp/var/lib/orbitae-secrets/bootstrap"
 else

@@ -84,5 +84,9 @@ in
   # (`cloudflared tunnel create`; JSON)
   "orbitae-admin-token.age".publicKeys = admins ++ lighthouses;
   "orbitae-tunnel.json.age".publicKeys = admins ++ lighthouses;
+  # Backups (inventory.backup): the restic repository password, and the
+  # repository's credentials if it needs some
+  "restic-password.age".publicKeys = admins ++ lighthouses;
+  "restic-env.age".publicKeys = admins ++ lighthouses;
   # END_SECRETS
 }

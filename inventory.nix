@@ -23,6 +23,12 @@ in
     tunnel.id = "2967a336-6baa-4d11-8f53-120a4b214e04";
   };
 
+  # Optional restic backups of the control plane, off these hosts (README.md).
+  # config.inventory.backup = {
+  #   repository = "s3:https://<endpoint>/<bucket>/nebulis";
+  #   environment = true; # credentials in secrets/restic-env.age
+  # };
+
   config.inventory.hosts = {
     lh-nbg1 = host "lighthouse";
     lh-hel1 = host "worker";

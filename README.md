@@ -161,6 +161,27 @@ Every host serves Prometheus metrics (`nebulis.monitoring`): node_exporter on 91
 curl -s http://10.100.0.1:9586/metrics | grep ^orbitae_
 ```
 
+### Backups and restore
+
+Off by default. Set `inventory.backup.repository` in `inventory.nix` (any restic repository, off these hosts) and deploy: every lighthouse then saves, hourly, a snapshot of Kubernetes' etcd, one of orbitae-etcd and its mesh identity. The repository password is `secrets/restic-password.age`; credentials, if the repository needs them, go in `secrets/restic-env.age` as `NAME=value` lines (`environment = true`). Keep a copy of the password: without it, or an admin SSH key to decrypt it, the backups are unreadable.
+
+```sh
+# on a lighthouse
+systemctl start restic-backups-nebulis   # back up now
+restic-nebulis snapshots
+nebulis-restore                          # fetch the latest and check it, change nothing
+```
+
+Last success is `nebulis_backup_last_success_timestamp_seconds` (node_exporter).
+
+After losing the control plane, reinstall the seed (`./scripts/install_host.sh <seed> root@<ip>`), then on it:
+
+```sh
+nebulis-restore --yes                    # replaces both etcds and the identity, reboots
+```
+
+Workers need nothing. With several lighthouses the restore starts one-member clusters: the others rejoin orbitae-etcd by themselves; reinstall them to rejoin Kubernetes' etcd.
+
 ### Rotate the admin token
 
 The token that mints join tokens (`POST /v1/tokens`, used by the installer)

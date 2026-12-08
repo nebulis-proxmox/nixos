@@ -291,11 +291,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796650660,
-        "narHash": "sha256-AC6XiPR1oIKf4dd3xYU/22i13KoUy6ydtTWOEDq8H5c=",
+        "lastModified": 1796755707,
+        "narHash": "sha256-EySWV3jN4SgL9S6AwGWUwSL/j7BS6fdeUeBy9nmeyb0=",
         "owner": "nwmqpa-vibecoded",
         "repo": "orbitae",
-        "rev": "e606f1c9dbb22a09434239c2f89e1d432f048c6e",
+        "rev": "910142ce2a51b32386bcb208aeaafdf37d03678e",
         "type": "github"
       },
       "original": {

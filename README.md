@@ -103,6 +103,14 @@ Then put the new disk's ID in `hosts/nixos/bm01-fsn1/bm01-fsn1.nix`. A new
 system disk also needs its boot partition: `mkfs.vfat` it with the old
 partition label (`sgdisk -c 1:disk-system<i>-ESP <new>`), mount it and switch.
 
+## Applications
+
+NixOS stops at the cluster. What runs on it is in
+[nebulis-proxmox/kubernetes](https://github.com/nebulis-proxmox/kubernetes),
+applied by Flux, which NixOS installs (`nebulis.flux`) with a read-only deploy
+key to that repository (`secrets/flux-deploy-key.age`) and the key it decrypts
+secrets with (`secrets/flux-age-key.age`).
+
 ## Lighthouse endpoint (Cloudflare tunnel)
 
 `inventory.orbitae.endpoint` is the only address in the fleet. Behind a

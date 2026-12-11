@@ -19,6 +19,8 @@ in
       shared.base.enable = true;
       # Role and peers come from the inventory and the mesh.
       orbitae.enable = true;
+      # Applications come from nebulis-proxmox/kubernetes.
+      flux.enable = true;
 
       disks = {
         enable = true;

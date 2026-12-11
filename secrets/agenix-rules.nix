@@ -75,5 +75,10 @@ in
   # repository's credentials if it needs some
   "restic-password.age".publicKeys = admins ++ lighthouses;
   "restic-env.age".publicKeys = admins ++ lighthouses;
+  # Flux (nebulis.flux): the key it decrypts sops files with (public half in
+  # nebulis-proxmox/kubernetes, .sops.yaml), and its read-only deploy key to
+  # that repository
+  "flux-age-key.age".publicKeys = admins ++ lighthouses;
+  "flux-deploy-key.age".publicKeys = admins ++ lighthouses;
   # END_SECRETS
 }

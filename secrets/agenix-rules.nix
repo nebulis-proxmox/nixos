@@ -75,5 +75,9 @@ in
   # repository's credentials if it needs some
   "restic-password.age".publicKeys = admins ++ lighthouses;
   "restic-env.age".publicKeys = admins ++ lighthouses;
+  # Minecraft worlds (inventory.minecraft): their own repository, whose
+  # secrets every node running a server gets from Kubernetes
+  "minecraft-restic-password.age".publicKeys = admins ++ lighthouses;
+  "minecraft-restic-env.age".publicKeys = admins ++ lighthouses;
   # END_SECRETS
 }

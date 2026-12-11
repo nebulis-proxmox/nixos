@@ -243,6 +243,61 @@ nebulis-restore --yes                    # replaces both etcds and the identity,
 
 Workers need nothing. With several lighthouses the restore starts one-member clusters: the others rejoin orbitae-etcd by themselves; reinstall them to rejoin Kubernetes' etcd.
 
+### Minecraft servers
+
+Declared in `inventory.minecraft` (see the example in `inventory.nix`) and
+applied by the lighthouses. Each world lives on its node's disk
+(`/persist/save/minecraft/<server>`) and is backed up with restic while the
+server runs: every 15 minutes, with world saving paused, and once more when
+the server stops.
+
+Setup: create a bucket, set `backup.repository`, and put its credentials in
+`secrets/minecraft-restic-env.age` (`NAME=value` lines, unquoted):
+
+```bash
+cd secrets && agenix -e minecraft-restic-env.age
+```
+
+Use a bucket (or at least keys) of its own: every node running a server can
+read these secrets.
+
+**Bring in an existing world:** before adding the server to the inventory, put
+its files (the whole `/data` directory of the itzg image: `World`, `config`,
+`mods`...) in `/persist/save/minecraft/<server>` on its node. A server with no
+backup yet starts with what is on the disk.
+
+**Move a server**, because its node died or on purpose: change its `node` in
+`inventory.nix` and deploy the lighthouses.
+
+```bash
+./scripts/deploy_fleet.sh --via <ip> bm01-fsn1=<ip>
+```
+
+The server restores the latest backup on its new node before starting. A
+planned move loses nothing; a dead node loses what changed since its last
+backup. A node that was only cut off keeps running its old server until it
+reconnects, but can no longer overwrite the backups. Players connected to it
+lose what they did there after the move.
+
+A server doesn't start while the repository is unreachable, since it can't
+tell whether its copy is the latest. The copy a restore replaces is kept as
+`<server>.replaced`.
+
+```bash
+# on a lighthouse
+export KUBECONFIG=/etc/kubernetes/admin.conf
+kubectl -n minecraft get pods -o wide
+kubectl -n minecraft logs deploy/<server> -c backup     # backups
+kubectl -n minecraft logs deploy/<server> -c restore    # what happened at start
+kubectl -n minecraft exec -it deploy/<server> -c minecraft -- rcon-cli
+```
+
+Servers are only reachable inside the cluster (`<server>.minecraft.svc`);
+public access isn't set up yet. Removing a server from the inventory deletes
+it from Kubernetes, not its files or backups. (Removing the whole
+`inventory.minecraft` block leaves Kubernetes as it is: `kubectl delete
+namespace minecraft`.)
+
 ### Rotate the admin token
 
 The token that mints join tokens (`POST /v1/tokens`, used by the installer)

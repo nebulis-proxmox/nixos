@@ -29,6 +29,26 @@ in
   #   environment = true; # credentials in secrets/restic-env.age
   # };
 
+  # Minecraft servers, backed up with restic and movable between nodes
+  # (README.md).
+  # config.inventory.minecraft = {
+  #   eula = true; # https://aka.ms/MinecraftEULA
+  #   backup = {
+  #     repository = "s3:https://<endpoint>/<bucket>/minecraft";
+  #     environment = true; # credentials in secrets/minecraft-restic-env.age
+  #   };
+  #   servers.gtnh = {
+  #     node = "bm01-fsn1"; # change it and deploy the lighthouses to move the server
+  #     image = "docker.io/itzg/minecraft-server:java25";
+  #     env = {
+  #       TYPE = "GTNH";
+  #       GTNH_PACK_VERSION = "2.9.2"; # the version the world runs on
+  #       MEMORY = "16G";
+  #     };
+  #     podMemory = "20Gi";
+  #   };
+  # };
+
   config.inventory.hosts = {
     # For now the only node: lighthouse, control plane and worker.
     bm01-fsn1 = host "lighthouse";

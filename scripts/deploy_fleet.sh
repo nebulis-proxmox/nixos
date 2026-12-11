@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Rolling switch of running hosts: one at a time, in the order given (workers
 # first, the control plane last), and after each one every Kubernetes node
-# must be Ready again before the next. Builds on the target, like the
+# that was Ready must be Ready again before the next. Builds on the target, like the
 # installer, downloading what it can from the binary cache rather than from
 # this machine. Stops at the first host that doesn't come back.
 #
@@ -22,10 +22,20 @@ shift 2
 total=$#
 
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=accept-new)
-ready() { # every node Ready, and at least $total of them
+nodes() {
     ssh "${ssh_opts[@]}" "root@$via" \
-        'kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes --no-headers' 2>/dev/null |
-        awk -v n="$total" '$2 == "Ready" {r++} $2 != "Ready" {bad++} END {exit !(r >= n && !bad)}'
+        'kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes --no-headers' 2>/dev/null
+}
+# Nodes already down don't block a deploy: moving a Minecraft server off a
+# dead node is one.
+down=$(nodes | awk '$2 != "Ready" {printf "%s ", $1}')
+[ -z "$down" ] || echo "already not Ready, and left out of the health check: $down"
+ready() { # every other node Ready, and enough of them
+    nodes | awk -v n="$total" -v down="$down" '
+        BEGIN { k = split(down, a, " "); for (i = 1; i <= k; i++) was[a[i]] = 1 }
+        $2 == "Ready" {r++}
+        $2 != "Ready" && !($1 in was) {bad++}
+        END {exit !(r > 0 && r >= n - k && !bad)}'
 }
 
 for arg in "$@"; do
@@ -81,5 +91,5 @@ for arg in "$@"; do
         sleep 5
     done
     ready || { echo "$host: the cluster is not healthy after the switch; stopping" >&2; exit 1; }
-    echo "   $total nodes Ready"
+    echo "   cluster healthy"
 done

@@ -7,13 +7,7 @@ let
   mzlapqMain = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB9XyQ53ztHRg2u8gMTd1JN+WOeJ2WPe91rcc7gbzJNN";
 
   # Hosts (inventory.nix)
-  lh-nbg1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDTLY1UBFiSYPZVROc38OpAwwCNJsw9NERtew1aFx2by";
-
-  lh-hel1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKiuHxEcD7jbFJl9wRd4Lhotl8tuEiMC06I5uFv6esVp";
-
-  lh-fsn1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBIDRsb1dqvUaUfCHZRmZwfmm4IW3hFLvtXgVQ4n0tM3";
-
-  qemu-home = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILynI4ZOxkvpBISvQliXRZpBmNckCKQKTac7DTllKRXK";
+  bm01-fsn1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE93XUiUTHMgBJxEfsHNtwdSnGRWVAmV9msgBKNBbA7B";
 
   # Groups
   nwmqpa = [
@@ -30,14 +24,10 @@ let
   # TLS and etcd CA keys, the admin token and the tunnel credentials, so a
   # worker must not be (rekey with `cd secrets && agenix -r` after a change).
   lighthouses = [
-    lh-nbg1
+    bm01-fsn1
   ];
 
-  workers = [
-    lh-hel1
-    lh-fsn1
-    qemu-home
-  ];
+  workers = [ ];
 
   machines = lighthouses ++ workers;
 
@@ -65,10 +55,7 @@ in
   "mzlapqPassword.age".publicKeys = [ mzlapqMain ];
   # Machine keys: each host's SSH key, its agenix identity
   # (scripts/install_host.sh hands it over at install).
-  "lh-nbg1.age".publicKeys = [ lh-nbg1 ] ++ admins;
-  "lh-hel1.age".publicKeys = [ lh-hel1 ] ++ admins;
-  "lh-fsn1.age".publicKeys = [ lh-fsn1 ] ++ admins;
-  "qemu-home.age".publicKeys = [ qemu-home ] ++ admins;
+  "bm01-fsn1.age".publicKeys = [ bm01-fsn1 ] ++ admins;
 
   # CA keys (certificates in certs/)
   "ca-kubernetes.key.age".publicKeys = admins ++ k8s-nodes;

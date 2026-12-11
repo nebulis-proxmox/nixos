@@ -5,7 +5,7 @@
 # that the old token is refused and the new one accepted.
 #
 #   scripts/rotate_admin_token.sh <lighthouse>=<[user@]address> ...
-#   scripts/rotate_admin_token.sh lh-nbg1=78.18.1.212
+#   scripts/rotate_admin_token.sh bm01-fsn1=<ip>
 #
 # The new .age file is left for you to commit. Nothing is printed of either
 # token.

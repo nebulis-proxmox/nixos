@@ -2,7 +2,7 @@
 # Wipe a machine and install one inventory host on it with nixos-anywhere.
 #
 #   scripts/install_host.sh <host> <[user@]address> [nixos-anywhere args...]
-#   scripts/install_host.sh qemu-home debian@127.0.0.1 --ssh-port 2222
+#   scripts/install_host.sh <host> debian@127.0.0.1 --ssh-port 2222
 #
 # The machine gets two files besides the system:
 #   /etc/ssh/<host>                        its agenix identity (from secrets/<host>.age)

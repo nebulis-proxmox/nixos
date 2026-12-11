@@ -10,8 +10,7 @@
 # upgrade (kubeadm-upgrade.service) must finish before the next.
 #
 #   scripts/deploy_fleet.sh --via <lighthouse> <host>=<[user@]address[:port]> ...
-#   scripts/deploy_fleet.sh --via 78.18.1.212 lh-hel1=2.29.187.87 lh-fsn1=91.99.148.24 \
-#       qemu-home=127.0.0.1:2222 lh-nbg1=78.18.1.212
+#   scripts/deploy_fleet.sh --via <ip> bm01-fsn1=<ip>
 #
 # --via is a lighthouse to ask for the node list (kubectl runs there).
 set -euo pipefail

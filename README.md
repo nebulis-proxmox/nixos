@@ -29,8 +29,7 @@ curl -fsSL https://install.determinate.systems/nix | sh -s -- install --determin
 ./scripts/install_host.sh
 
 # Wipe and install the whole inventory: the seed lighthouse first, then the rest
-./scripts/install_fleet.sh lh-nbg1=78.18.1.212 lh-hel1=2.29.187.87 \
-    lh-fsn1=91.99.148.24 qemu-home=root@127.0.0.1:2222
+./scripts/install_fleet.sh bm01-fsn1=<ip>
 
 # Add or remove hosts
 # ./scripts/edit_hosts.sh
@@ -52,6 +51,58 @@ Non-seed hosts get a one-time join token minted through the lighthouse
 endpoint (`inventory.orbitae.endpoint`, `POST /v1/tokens`) with the admin
 token in `secrets/orbitae-admin-token.age`.
 
+## The fleet
+
+For now one server, `bm01-fsn1`, which is lighthouse, Kubernetes control plane
+and worker at once. It is a Hetzner dedicated server (Ryzen 9 5950X, 128 GB,
+six NVMe disks):
+
+| Array | Disks | btrfs | Usable | Holds |
+| --- | --- | --- | --- | --- |
+| `system` | 2 x 3.84 TB | RAID 1 | 3.84 TB | boot partitions, `/`, `/nix`, `/persist`, logs, `/persist/bulk` (the free room, for large files) |
+| `data` | 4 x 1.92 TB | RAID 10 | 3.84 TB | `/persist/save` (application data), container images, kubelet storage |
+
+There is no swap. One server means no redundancy beyond its disks: keep backups
+elsewhere.
+
+### Install it
+
+**This wipes all six disks.** Before:
+
+1. Back up what is on the server.
+2. Stop any other fleet using the same lighthouse endpoint (the previous test
+   hosts): two fleets behind one Cloudflare tunnel get each other's requests.
+
+```bash
+./scripts/install_host.sh bm01-fsn1 root@<ip>
+```
+
+If it doesn't come back, boot Hetzner's rescue system from Robot and run the
+same command against it.
+
+### A disk died
+
+The server keeps running on the disks that are left, and still boots (about
+30 seconds slower, while it waits for the missing one). Nothing alerts you:
+check now and then. Find the dead disk, then replace it in its array (`system`
+is mounted at `/`, `data` at `/persist/save`). These steps haven't been
+rehearsed:
+
+```bash
+btrfs filesystem show          # the array with a missing device
+btrfs device stats /           # error counters
+# After Hetzner swapped the disk: partition the new one like its neighbours
+# (for a system disk: sgdisk -R <new> <healthy>; sgdisk -G <new>), then
+btrfs replace start <missing devid> /dev/disk/by-id/<new disk>-part<N> <mountpoint>
+btrfs replace status <mountpoint>
+# What was written while the disk was missing may have a single copy:
+btrfs balance start -dconvert=<raid1|raid10>,soft -mconvert=<raid1|raid10>,soft <mountpoint>
+```
+
+Then put the new disk's ID in `hosts/nixos/bm01-fsn1/bm01-fsn1.nix`. A new
+system disk also needs its boot partition: `mkfs.vfat` it with the old
+partition label (`sgdisk -c 1:disk-system<i>-ESP <new>`), mount it and switch.
+
 ## Lighthouse endpoint (Cloudflare tunnel)
 
 `inventory.orbitae.endpoint` is the only address in the fleet. Behind a
@@ -71,7 +122,7 @@ Then, in `inventory.nix`:
 
 ```nix
 config.inventory.orbitae = {
-  seed = "lh-nbg1";
+  seed = "bm01-fsn1";
   endpoint = "https://lhs.nebulis.dev";
   tunnel.id = "<UUID>";
 };
@@ -95,8 +146,7 @@ scripts/release.sh v0.1.1        # checks, tag, build, release, hash pin
 # here:
 ./scripts/bump_orbitae.sh        # takes it into flake.lock, checks every host evaluates
 git commit flake.lock
-./scripts/deploy_fleet.sh --via <a lighthouse> \
-    lh-hel1=<addr> lh-fsn1=<addr> qemu-home=127.0.0.1:2222 lh-nbg1=<addr>
+./scripts/deploy_fleet.sh --via <ip> bm01-fsn1=<ip>
 ```
 
 `deploy_fleet.sh` switches one host at a time, in the order given (workers
@@ -200,7 +250,7 @@ lives in `secrets/orbitae-admin-token.age`. Rotate it after anyone who could
 read it leaves, or on a schedule:
 
 ```bash
-./scripts/rotate_admin_token.sh lh-nbg1=78.18.1.212      # every lighthouse
+./scripts/rotate_admin_token.sh bm01-fsn1=<ip>   # every lighthouse
 git add secrets/orbitae-admin-token.age && git commit
 ```
 

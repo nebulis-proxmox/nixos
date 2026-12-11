@@ -3,8 +3,7 @@
 # others in parallel (they enrol through the seed).
 #
 #   scripts/install_fleet.sh <host>=<[user@]address[:port]> ...
-#   scripts/install_fleet.sh lh-nbg1=78.18.1.212 lh-hel1=2.29.187.87 \
-#       lh-fsn1=91.99.148.24 qemu-home=debian@127.0.0.1:2222
+#   scripts/install_fleet.sh bm01-fsn1=<ip>
 #
 # The seed's address must be given (its install comes first). Logs go to
 # ./install-logs/<host>.log. Each install is retried (ATTEMPTS, default 3) and

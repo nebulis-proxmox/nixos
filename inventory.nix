@@ -18,7 +18,7 @@ in
   #
   # A Cloudflare tunnel that every lighthouse serves (README.md).
   config.inventory.orbitae = {
-    seed = "lh-nbg1";
+    seed = "bm01-fsn1";
     endpoint = "https://lhs.nebulis.dev";
     tunnel.id = "2967a336-6baa-4d11-8f53-120a4b214e04";
   };
@@ -30,9 +30,7 @@ in
   # };
 
   config.inventory.hosts = {
-    lh-nbg1 = host "lighthouse";
-    lh-hel1 = host "worker";
-    lh-fsn1 = host "worker";
-    qemu-home = host "worker";
+    # For now the only node: lighthouse, control plane and worker.
+    bm01-fsn1 = host "lighthouse";
   };
 }

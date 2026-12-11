@@ -6,9 +6,8 @@ let
 
   mzlapqMain = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB9XyQ53ztHRg2u8gMTd1JN+WOeJ2WPe91rcc7gbzJNN";
 
-  utm-nwmqpa = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHMUPPWoKGmRxJmQq7sz8li1ffBrqMLB633yJa2LaLwh";
-
-  pangolin = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7uVB5uvDDM+07+C3zhqvxnGXx+/rPnyxXGilFYlfm8";
+  # Hosts (inventory.nix)
+  bm01-fsn1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE93XUiUTHMgBJxEfsHNtwdSnGRWVAmV9msgBKNBbA7B";
 
   # Groups
   nwmqpa = [
@@ -20,18 +19,27 @@ let
     mzlapqMain
   ];
 
-  machines = [
-    utm-nwmqpa
-    pangolin
+  # orbitae lighthouses; also the Kubernetes control plane. Keep in step with
+  # the roles in inventory.nix: whoever is listed here can decrypt the mesh,
+  # TLS and etcd CA keys, the admin token and the tunnel credentials, so a
+  # worker must not be (rekey with `cd secrets && agenix -r` after a change).
+  lighthouses = [
+    bm01-fsn1
   ];
+
+  workers = [ ];
+
+  machines = lighthouses ++ workers;
 
   admins = nwmqpa ++ mzlapq;
 
   all = machines ++ admins;
 
-  k8s-control-plane = [
-    utm-nwmqpa
-  ];
+  k8s-control-plane = lighthouses;
+
+  # Every Kubernetes node: joining mints a short-lived admin kubeconfig
+  # from the cluster CA (see modules/hosts/kubernetes).
+  k8s-nodes = machines;
 in
 {
   # User keys
@@ -39,35 +47,33 @@ in
   # Only this key need only the main key to be deciphered
   "nwmqpaDerivedSshKey.age".publicKeys = [ nwmqpaMain ];
 
-  "nwmqpaPassword.age".publicKeys = [
-    utm-nwmqpa
-    pangolin
-  ]
-  ++ nwmqpa;
+  "nwmqpaPassword.age".publicKeys = machines ++ nwmqpa;
 
   # Only this key need only the main key to be deciphered
   "mzlapqDerivedSshKey.age".publicKeys = [ mzlapqMain ];
 
   "mzlapqPassword.age".publicKeys = [ mzlapqMain ];
-  # Machine keys
+  # Machine keys: each host's SSH key, its agenix identity
+  # (scripts/install_host.sh hands it over at install).
+  "bm01-fsn1.age".publicKeys = [ bm01-fsn1 ] ++ admins;
 
-  "utm-nwmqpa.age".publicKeys = [
-    utm-nwmqpa
-  ]
-  ++ admins;
-
-  "pangolin.age".publicKeys = [ pangolin ] ++ admins;
-  # Generic secrets
-  "pangolin.env.age".publicKeys = all;
-
-  "utm-nwmqpa.newt.env.age".publicKeys = [ utm-nwmqpa ] ++ admins;
-
-  # CA keys
-  "sa-kubernetes.key.age".publicKeys = admins ++ k8s-control-plane;
-  "ca-root.key.age".publicKeys = admins ++ k8s-control-plane;
-  "ca-intermediate.key.age".publicKeys = admins ++ k8s-control-plane;
-  "ca-kubernetes.key.age".publicKeys = admins ++ k8s-control-plane;
-  "ca-etcd.key.age".publicKeys = admins ++ k8s-control-plane;
+  # CA keys (certificates in certs/)
+  "ca-kubernetes.key.age".publicKeys = admins ++ k8s-nodes;
   "ca-kubernetes-front-proxy.key.age".publicKeys = admins ++ k8s-control-plane;
+  "ca-etcd.key.age".publicKeys = admins ++ k8s-control-plane;
+  "sa-kubernetes.key.age".publicKeys = admins ++ k8s-control-plane;
+  # orbitae: mesh CA (node certificates), lighthouse API TLS, lighthouse etcd
+  "ca-orbitae-mesh.key.age".publicKeys = admins ++ lighthouses;
+  "ca-orbitae-tls.key.age".publicKeys = admins ++ lighthouses;
+  "ca-orbitae-etcd.key.age".publicKeys = admins ++ lighthouses;
+  # orbitae: admin token for minting join tokens (POST /v1/tokens), and the
+  # Cloudflare tunnel credentials behind inventory.orbitae.endpoint
+  # (`cloudflared tunnel create`; JSON)
+  "orbitae-admin-token.age".publicKeys = admins ++ lighthouses;
+  "orbitae-tunnel.json.age".publicKeys = admins ++ lighthouses;
+  # Backups (inventory.backup): the restic repository password, and the
+  # repository's credentials if it needs some
+  "restic-password.age".publicKeys = admins ++ lighthouses;
+  "restic-env.age".publicKeys = admins ++ lighthouses;
   # END_SECRETS
 }

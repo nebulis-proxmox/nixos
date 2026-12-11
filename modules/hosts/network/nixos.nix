@@ -13,8 +13,8 @@ in
 
       networking.firewall = {
         enable = true;
-        allowedUDPPorts = lib.mkForce [ (lib.mkIf config.nebulis.tailscale.enable config.nebulis.tailscale.udpListenPort) ];
         allowPing = true;
+        allowedTCPPorts = [ 22 ];
         checkReversePath = lib.mkForce false;
       };
 
@@ -37,9 +37,6 @@ in
     })
     (lib.mkIf (!cfg.useBr0) {
       networking.useDHCP = lib.mkForce true;
-    })
-    (lib.mkIf (!cfg.useTailscaleForSSH) {
-      networking.firewall.allowedTCPPorts = [ 22 ];
     })
   ];
 }

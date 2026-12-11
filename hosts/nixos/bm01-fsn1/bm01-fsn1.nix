@@ -1,0 +1,43 @@
+# Hetzner dedicated server in Falkenstein (formerly pve.nebulis.dev):
+# Ryzen 9 5950X, 128 GB, six NVMe disks. For now the whole fleet.
+{
+  inputs,
+  ...
+}:
+let
+  disk = id: "/dev/disk/by-id/nvme-${id}";
+in
+{
+  imports = [
+    inputs.self.nixosModules.nebulis
+  ];
+  config = {
+    networking.hostName = "bm01-fsn1";
+    system.stateVersion = "26.05";
+
+    nebulis = {
+      shared.base.enable = true;
+      # Role and peers come from the inventory and the mesh.
+      orbitae.enable = true;
+
+      disks = {
+        enable = true;
+        btrfsRaid = {
+          enable = true;
+          # 2 x 3.84 TB Micron 7300: 3.84 TB usable
+          system = [
+            (disk "Micron_7300_MTFDHBE3T8TDF_213130CBFA3F")
+            (disk "Micron_7300_MTFDHBE3T8TDF_213130CC00A9")
+          ];
+          # 4 x 1.92 TB Samsung PM9A3 and PM983: 3.84 TB usable
+          data = [
+            (disk "SAMSUNG_MZQL21T9HCJR-00A07_S64GNE0T106127")
+            (disk "SAMSUNG_MZQL21T9HCJR-00A07_S64GNE0T106130")
+            (disk "SAMSUNG_MZQLB1T9HAJR-00007_S439NA0N600285")
+            (disk "SAMSUNG_MZQLB1T9HAJR-00007_S439NC0R307875")
+          ];
+        };
+      };
+    };
+  };
+}

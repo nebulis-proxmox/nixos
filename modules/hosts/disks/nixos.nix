@@ -29,9 +29,29 @@ in
       type = lib.types.bool;
       default = false;
     };
+    grub = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        GRUB, installed for both BIOS (a BIOS boot partition on the boot disk)
+        and UEFI (removable path: no EFI variables needed). For VMs whose
+        firmware may be either, or keeps no variables (Hetzner Cloud, QEMU
+        with a bare firmware image).
+      '';
+    };
   };
 
   config = lib.mkMerge [
+    (lib.mkIf (cfg.enable && cfg.grub) {
+      boot.loader.grub = {
+        enable = true;
+        efiSupport = true;
+        efiInstallAsRemovable = true;
+        # BIOS GRUB is x86 only; elsewhere, UEFI alone (disko adds the
+        # disk for BIOS when it finds the BIOS boot partition).
+        devices = lib.mkIf (!pkgs.stdenv.hostPlatform.isx86) [ "nodev" ];
+      };
+    })
     (lib.mkIf (cfg.enable && cfg.systemd-boot) {
       # setup systemd-boot
       boot.loader.systemd-boot.enable = true;

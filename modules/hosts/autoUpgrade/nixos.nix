@@ -23,15 +23,24 @@ in
         enable custom autoUpgrade module
       '';
     };
+    flake = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "github:owner/nixos";
+      description = ''
+        flake to upgrade from (hourly, when it is newer than this system);
+        null disables upgrades
+      '';
+    };
   };
 
   config = lib.mkMerge [
-    (lib.mkIf cfg.enable {
+    (lib.mkIf (cfg.enable && cfg.flake != null) {
       system.autoUpgrade = {
         enable = isClean;
         dates = "hourly";
         flags = [ "--refresh" ];
-        flake = "github:nebulis-proxmox/nixos";
+        flake = cfg.flake;
       };
 
       # Only run if current config (self) is older than the new one.

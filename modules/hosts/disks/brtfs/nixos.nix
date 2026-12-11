@@ -76,11 +76,16 @@ in
                     content = {
                       type = "gpt";
                       partitions = {
+                        # GRUB's core image, for BIOS boot (nebulis.disks.grub).
+                        bios = lib.mkIf (disk.boot.enable && cfg.grub && pkgs.stdenv.hostPlatform.isx86) {
+                          priority = 0;
+                          size = "1M";
+                          type = "EF02";
+                        };
                         esp = lib.mkIf disk.boot.enable {
                           priority = 1;
                           name = "ESP";
-                          start = "1M";
-                          end = "128M";
+                          size = "512M";
                           type = "EF00";
                           content = {
                             type = "filesystem";

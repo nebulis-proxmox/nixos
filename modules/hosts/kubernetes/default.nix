@@ -27,7 +27,6 @@
     mode = lib.mkOption {
       type = lib.types.enum [
         "lan"
-        "tailscale"
         "orbitae"
       ];
       default = "lan";
@@ -35,13 +34,6 @@
         networking mode for kubernetes cluster communication. orbitae: node
         IPs are orbitae mesh IPs (wg0), and every node reaches the API through
         a local proxy over all control planes it discovers on the mesh.
-      '';
-    };
-    tailscaleApiServerSvc = lib.mkOption {
-      type = lib.types.str;
-      default = "k8s";
-      description = ''
-        tailscale service name for kubernetes api server - used if mode is tailscale
       '';
     };
     apiServerHost = lib.mkOption {

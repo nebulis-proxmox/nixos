@@ -25,12 +25,5 @@
         use a bridge, for nixos containers / vms
       '';
     };
-    useTailscaleForSSH = lib.mkOption {
-      type = lib.types.bool;
-      default = false;
-      description = ''
-        Use tailscale for SSH connection
-      '';
-    };
   };
 }

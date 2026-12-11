@@ -8,9 +8,6 @@
 let
   cfg = config.nebulis.kubernetes;
   neworkingCfg = config.nebulis.network;
-  tailscaleCfg = config.nebulis.tailscale;
-
-  thenOrNull = condition: value: if condition then value else null;
 
   indent =
     n: str:
@@ -22,54 +19,19 @@ let
   meshInterface = config.services.orbitae.agent.interface or "wg0";
 
   ipCommand =
-    if cfg.mode == "tailscale" then
-      "$(tailscale ip -4)"
-    else if isOrbitae then
+    if isOrbitae then
       "$(ip -4 -json addr show dev ${meshInterface} 2>/dev/null | jq -r '[.[].addr_info[]? | select(.family == \"inet\") | .local][0] // empty')"
     else
       # Ensure no IPv6 addresses are returned nor the loopback address
       "$(ip -json -br a | jq '[.[] | .addr_info[] | select(.prefixlen > 32 | not) | select(.local != \"127.0.0.1\") | .local][0]' -r)";
 
-  tailscaleDnsCommand = thenOrNull (
-    cfg.mode == "tailscale"
-  ) "$(tailscale dns status | grep -A1 'suffix' | awk '{print $6}' | sed -e 's/)//g')";
-
-  clusterHost =
-    if isOrbitae then
-      "127.0.0.1"
-    else if cfg.mode == "tailscale" then
-      "${cfg.tailscaleApiServerSvc}.${tailscaleDnsCommand}"
-    else
-      "${cfg.apiServerHost}";
+  clusterHost = if isOrbitae then "127.0.0.1" else "${cfg.apiServerHost}";
 
   clusterAddr =
-    "${clusterHost}:"
-    + (
-      if isOrbitae then
-        toString cfg.apiProxyPort
-      else if cfg.mode == "tailscale" then
-        "443"
-      else
-        toString cfg.apiServerPort
-    );
-
-  etcdClusterHost =
-    if cfg.mode == "tailscale" then
-      "${cfg.tailscaleEtcdSvc}.${tailscaleDnsCommand}"
-    else
-      "${cfg.apiServerHost}";
-
-  etcdClusterAddr =
-    "${etcdClusterHost}:" + (if cfg.mode == "tailscale" then "443" else toString cfg.etcdPeerPort);
+    "${clusterHost}:" + toString (if isOrbitae then cfg.apiProxyPort else cfg.apiServerPort);
 
   pathPackages =
-    if cfg.mode == "tailscale" then
-      [
-        tailscaleCfg.package
-        pkgs.iptables
-        pkgs.socat
-      ]
-    else if isOrbitae then
+    if isOrbitae then
       [
         pkgs.jq
         pkgs.conntrack-tools
@@ -86,9 +48,7 @@ let
       ];
 
   afterUnits =
-    if cfg.mode == "tailscale" then
-      [ "tailscaled.service" ]
-    else if isOrbitae then
+    if isOrbitae then
       [
         "orbitae-agent.service"
         "k8s-api-proxy.service"
@@ -148,13 +108,6 @@ let
     Restart = "on-failure";
     RestartSec = 15;
   };
-
-  waitForDns = lib.optionalString (cfg.mode == "tailscale") ''
-    until [ ! -z "${tailscaleDnsCommand}" ] && [ "${tailscaleDnsCommand}" != "search" ]; do
-      echo "Waiting for Tailscale DNS suffix..."
-      sleep 1
-    done
-  '';
 
   readModuleFile = file: builtins.readFile "${inputs.self}/modules/hosts/kubernetes/${file}";
 
@@ -284,9 +237,6 @@ let
 
   toBooleanString = b: if b then "true" else "false";
 
-  restartTailscaleSvc = lib.optionalString (
-    cfg.mode == "tailscale" && (builtins.elem "control-plane" cfg.kind)
-  ) "systemctl restart tailscale-${cfg.tailscaleApiServerSvc}-svc.service || true";
 in
 {
   config = lib.mkMerge [
@@ -403,7 +353,6 @@ in
                   fi
 
                   ${waitForNetwork}
-                  ${waitForDns}
 
                   clusterAddr="${clusterAddr}"
                   ipAddr="${ipCommand}"
@@ -427,8 +376,6 @@ in
                       --skip-certificate-key-print \
                       --skip-token-print${ignorePreflight} \
                       --skip-phases="upload-config,upload-certs,mark-control-plane,bootstrap-token,kubelet-finalize,addon,show-join-command"
-
-                    ${restartTailscaleSvc}
 
                     until ${clusterTestCommand}; do
                       echo "Waiting for Kubernetes API server to be ready..."
@@ -487,12 +434,16 @@ in
 
               script =
                 let
-                  controlPlaneBody = if (isControlPlane) then ''
-                    controlPlane:
-                      localAPIEndpoint:
-                        advertiseAddress: "$ipAddr"
-                        bindPort: ${toString cfg.apiServerPort}
-                  '' else "";
+                  controlPlaneBody =
+                    if (isControlPlane) then
+                      ''
+                        controlPlane:
+                          localAPIEndpoint:
+                            advertiseAddress: "$ipAddr"
+                            bindPort: ${toString cfg.apiServerPort}
+                      ''
+                    else
+                      "";
 
                   joinConfiguration = ''
                     apiVersion: kubeadm.k8s.io/v1beta4
@@ -520,7 +471,6 @@ in
                   fi
 
                   ${waitForNetwork}
-                  ${waitForDns}
 
                   clusterAddr="${clusterAddr}"
                   ipAddr="${ipCommand}"
@@ -561,8 +511,6 @@ in
                             --ignore-preflight-errors=FileAvailable--etc-kubernetes-pki-ca.crt
                         ''
                     }
-
-                    ${toString restartTailscaleSvc}
 
                     rm -f /tmp/join-config.yaml
                   else
@@ -621,7 +569,6 @@ in
                 fi
 
                 ${waitForNetwork}
-                ${waitForDns}
 
                 clusterAddr="${clusterAddr}"
 
@@ -1022,33 +969,8 @@ in
       }
     ))
 
-    (lib.mkIf (cfg.mode == "tailscale" && (builtins.elem "control-plane" cfg.kind)) {
-      nebulis.tailscale = {
-        tags = [
-          "kubernetes-control-plane"
-        ];
-
-        services = {
-          "${cfg.tailscaleApiServerSvc}" = {
-            mode = "tcp";
-            port = 443;
-            target = "127.0.0.1:${toString cfg.apiServerPort}";
-            systemdConfig = {
-              requisite = [ "kubelet.service" ];
-              after = [
-                "kubelet.service"
-              ];
-            };
-          };
-        };
-      };
-    })
     {
       assertions = lib.mkIf cfg.enable [
-        {
-          assertion = cfg.enable -> (cfg.mode == "tailscale" -> tailscaleCfg.enable);
-          message = "Error: Kubernetes control plane mode 'tailscale' requires Tailscale to be enabled.";
-        }
         {
           assertion = cfg.enable -> (builtins.length cfg.kind) > 0;
           message = "Error: Kubernetes kind must have at least one of 'control-plane' or 'worker'.";

@@ -1,0 +1,9 @@
+# Secrets committed under k8s/: files named *.sops.yaml, values encrypted for
+# Flux (secrets/flux-age-key.age) and the admins' SSH keys.
+creation_rules:
+  - path_regex: k8s/.*\.sops\.yaml$
+    encrypted_regex: ^(data|stringData)$
+    age: >-
+      age1qa8laxkaujsm3jx5wpckwp2h0v3ags8gw5al3u9rk0cdudwx44jsus6nwg,
+      ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGDdnrldIg416flniTapS18pv/IRwy6y03D+QmjF9euv,
+      ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB9XyQ53ztHRg2u8gMTd1JN+WOeJ2WPe91rcc7gbzJNN

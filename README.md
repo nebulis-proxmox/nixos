@@ -103,6 +103,32 @@ Then put the new disk's ID in `hosts/nixos/bm01-fsn1/bm01-fsn1.nix`. A new
 system disk also needs its boot partition: `mkfs.vfat` it with the old
 partition label (`sgdisk -c 1:disk-system<i>-ESP <new>`), mount it and switch.
 
+## Applications
+
+NixOS stops at the cluster. What runs on it is in [`k8s/`](k8s/): Flux, which
+NixOS installs (`nebulis.flux`), applies `k8s/kustomization.yaml` from `main`
+within a minute or so of a merge. **Whatever is merged there runs on the
+cluster, and what is removed there is deleted from it.**
+
+To add an application, put its manifests (plain YAML, or a Flux
+`HelmRelease`) in `k8s/<name>/` and list that directory under `resources` in
+`k8s/kustomization.yaml`.
+
+Secrets are committed encrypted, in files named `*.sops.yaml`, and Flux
+decrypts them. With your SSH key:
+
+```bash
+export SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/.ssh/id_ed25519
+nix shell nixpkgs#sops -c sops k8s/<name>/secret.sops.yaml  # create or edit
+```
+
+```bash
+# on a lighthouse
+export KUBECONFIG=/etc/kubernetes/admin.conf
+flux get all -A                                      # what is applied, and errors
+flux reconcile kustomization flux-system --with-source  # don't wait
+```
+
 ## Lighthouse endpoint (Cloudflare tunnel)
 
 `inventory.orbitae.endpoint` is the only address in the fleet. Behind a

@@ -75,5 +75,8 @@ in
   # repository's credentials if it needs some
   "restic-password.age".publicKeys = admins ++ lighthouses;
   "restic-env.age".publicKeys = admins ++ lighthouses;
+  # The key Flux decrypts the sops files of k8s/ with (public half in
+  # .sops.yaml)
+  "flux-age-key.age".publicKeys = admins ++ lighthouses;
   # END_SECRETS
 }

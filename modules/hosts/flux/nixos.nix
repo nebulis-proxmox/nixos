@@ -1,5 +1,5 @@
 # Flux, installed on a control plane: NixOS stops here, and what runs on the
-# cluster is whatever `nebulis.flux.path` of the repository says.
+# cluster is whatever its own repository (`nebulis.flux.url`) says.
 #
 # Applied at boot and on each switch. Flux's version is nixpkgs', so it is
 # upgraded with the host.
@@ -36,6 +36,7 @@ let
             interval = "1m";
             inherit (cfg) url;
             ref.branch = cfg.branch;
+            secretRef.name = "flux-system";
           };
         }
         {
@@ -51,7 +52,7 @@ let
               kind = "GitRepository";
               name = metadata.name;
             };
-            # Files encrypted with sops (see .sops.yaml).
+            # Files encrypted with sops (see the repository's .sops.yaml).
             decryption = {
               provider = "sops";
               secretRef.name = "sops-age";
@@ -76,6 +77,10 @@ let
       done
       kubectl apply --server-side --force-conflicts -f ${install}
 
+      kubectl -n flux-system create secret generic flux-system \
+        --from-file=identity=${config.age.secrets."flux-deploy-key".path} \
+        --from-file=known_hosts=${./known_hosts} \
+        --dry-run=client -o yaml | kubectl apply -f -
       kubectl -n flux-system create secret generic sops-age \
         --from-file=age.agekey=${config.age.secrets."flux-age-key".path} \
         --dry-run=client -o yaml | kubectl apply -f -
@@ -97,7 +102,10 @@ in
       }
     ];
 
-    age.secrets."flux-age-key".file = inputs.self + "/secrets/flux-age-key.age";
+    age.secrets = {
+      "flux-age-key".file = inputs.self + "/secrets/flux-age-key.age";
+      "flux-deploy-key".file = inputs.self + "/secrets/flux-deploy-key.age";
+    };
 
     environment.systemPackages = [ flux ];
 

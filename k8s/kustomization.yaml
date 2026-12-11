@@ -1,5 +1,0 @@
-# Everything Flux applies to the cluster. See "Applications" in the README.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - namespace.yaml

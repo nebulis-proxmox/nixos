@@ -7,8 +7,12 @@ in
     enable = mkEnableOption "Flux, applying the manifests of a git repository to this cluster";
     url = mkOption {
       type = types.str;
-      default = "https://github.com/nebulis-proxmox/nixos";
-      description = "Repository Flux follows. It has to be readable without credentials.";
+      default = "ssh://git@github.com/nebulis-proxmox/kubernetes";
+      description = ''
+        Repository Flux follows, over SSH with the deploy key in
+        secrets/flux-deploy-key.age. Its host keys are in known_hosts, next
+        to this file (GitHub's).
+      '';
     };
     branch = mkOption {
       type = types.str;
@@ -17,7 +21,7 @@ in
     };
     path = mkOption {
       type = types.str;
-      default = "./k8s";
+      default = "./";
       description = "Directory of the repository whose kustomization is applied.";
     };
   };

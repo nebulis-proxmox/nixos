@@ -105,29 +105,11 @@ partition label (`sgdisk -c 1:disk-system<i>-ESP <new>`), mount it and switch.
 
 ## Applications
 
-NixOS stops at the cluster. What runs on it is in [`k8s/`](k8s/): Flux, which
-NixOS installs (`nebulis.flux`), applies `k8s/kustomization.yaml` from `main`
-within a minute or so of a merge. **Whatever is merged there runs on the
-cluster, and what is removed there is deleted from it.**
-
-To add an application, put its manifests (plain YAML, or a Flux
-`HelmRelease`) in `k8s/<name>/` and list that directory under `resources` in
-`k8s/kustomization.yaml`.
-
-Secrets are committed encrypted, in files named `*.sops.yaml`, and Flux
-decrypts them. With your SSH key:
-
-```bash
-export SOPS_AGE_SSH_PRIVATE_KEY_FILE=~/.ssh/id_ed25519
-nix shell nixpkgs#sops -c sops k8s/<name>/secret.sops.yaml  # create or edit
-```
-
-```bash
-# on a lighthouse
-export KUBECONFIG=/etc/kubernetes/admin.conf
-flux get all -A                                      # what is applied, and errors
-flux reconcile kustomization flux-system --with-source  # don't wait
-```
+NixOS stops at the cluster. What runs on it is in
+[nebulis-proxmox/kubernetes](https://github.com/nebulis-proxmox/kubernetes),
+applied by Flux, which NixOS installs (`nebulis.flux`) with a read-only deploy
+key to that repository (`secrets/flux-deploy-key.age`) and the key it decrypts
+secrets with (`secrets/flux-age-key.age`).
 
 ## Lighthouse endpoint (Cloudflare tunnel)
 

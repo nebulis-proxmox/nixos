@@ -759,7 +759,10 @@ in
               exit 0
             fi
             while :; do
-              if peers=$(orbitae peers --lighthouse ${lib.escapeShellArg cfg.orbitaeLighthouse} --role lighthouse); then
+              # An empty answer (a lighthouse that just restarted knows no one
+              # yet) keeps the last list: rendered, it would be a broken line.
+              if peers=$(orbitae peers --lighthouse ${lib.escapeShellArg cfg.orbitaeLighthouse} --role lighthouse) &&
+                [ -n "$peers" ]; then
                 render <<<"$peers" >${proxyDir}/backends.cfg.new
                 if cmp -s ${proxyDir}/backends.cfg.new ${proxyDir}/backends.cfg; then
                   rm ${proxyDir}/backends.cfg.new

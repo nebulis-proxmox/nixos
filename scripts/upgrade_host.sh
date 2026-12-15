@@ -15,7 +15,7 @@ nix run $rootdir/utils/nixos-rebuild -- \
     --build-host "${user}@${ipaddress}" \
     --elevate=sudo --ask-elevate-password \
     --refresh \
-    --flake github:nebulis-proxmox/nixos \
+    --flake git+https://fj.nebulis.dev/nebulis-infrastructure/nixos \
     --flake ".#${hostname}" \
     --upgrade \
     switch $@

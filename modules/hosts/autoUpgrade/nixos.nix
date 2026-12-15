@@ -26,7 +26,7 @@ in
     flake = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      example = "github:owner/nixos";
+      example = "git+https://fj.nebulis.dev/nebulis-infrastructure/nixos";
       description = ''
         flake to upgrade from (hourly, when it is newer than this system);
         null disables upgrades

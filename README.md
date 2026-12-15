@@ -106,10 +106,19 @@ partition label (`sgdisk -c 1:disk-system<i>-ESP <new>`), mount it and switch.
 ## Applications
 
 NixOS stops at the cluster. What runs on it is in
-[nebulis-proxmox/kubernetes](https://github.com/nebulis-proxmox/kubernetes),
+[nebulis-infrastructure/kubernetes](https://fj.nebulis.dev/nebulis-infrastructure/kubernetes)
+(on Forgejo, mirrored to github.com/nebulis-proxmox/kubernetes),
 applied by Flux, which NixOS installs (`nebulis.flux`) with a read-only deploy
 key to that repository (`secrets/flux-deploy-key.age`) and the key it decrypts
 secrets with (`secrets/flux-age-key.age`).
+
+Forgejo itself is deployed by Flux from that repository, so Flux can't fetch
+it when Forgejo is down: Flux keeps what it has applied, but a cluster rebuilt
+from scratch must start from the GitHub mirror. Set `nebulis.flux.url` to
+`ssh://git@github.com/nebulis-proxmox/kubernetes` (its host keys are in
+`modules/hosts/flux/known_hosts`) and use the GitHub deploy key, which is in the
+history of `secrets/flux-deploy-key.age` (`git show c53f657:secrets/flux-deploy-key.age`);
+switch back once Forgejo is up.
 
 ### Git over SSH on port 22 (`nebulis.sshPassthrough`)
 
@@ -317,5 +326,5 @@ credentials; changing that needs a different join mechanism.
 ## Upgrade on host
 
 ```bash
-nixos-rebuild switch --refresh --flake github:nebulis-proxmox/nixos --upgrade
+nixos-rebuild switch --refresh --flake git+https://fj.nebulis.dev/nebulis-infrastructure/nixos --upgrade
 ````

@@ -21,6 +21,12 @@ in
       orbitae.enable = true;
       # Applications come from nebulis-proxmox/kubernetes.
       flux.enable = true;
+      # git over SSH on port 22, for Forgejo (apps/forgejo in the kubernetes
+      # repository): the address is the cluster IP of its forgejo-ssh Service.
+      sshPassthrough = {
+        enable = true;
+        upstream.host = "10.112.0.22";
+      };
 
       disks = {
         enable = true;

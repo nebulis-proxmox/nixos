@@ -80,5 +80,9 @@ in
   # that repository
   "flux-age-key.age".publicKeys = admins ++ lighthouses;
   "flux-deploy-key.age".publicKeys = admins ++ lighthouses;
+  # SSH passthrough (nebulis.sshPassthrough): the key sshd on a host logs in to
+  # the git server's container with; its public half is in the manifests
+  # (nebulis-proxmox/kubernetes, apps/forgejo)
+  "ssh-passthrough-key.age".publicKeys = admins ++ machines;
   # END_SECRETS
 }

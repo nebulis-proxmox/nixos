@@ -111,6 +111,37 @@ applied by Flux, which NixOS installs (`nebulis.flux`) with a read-only deploy
 key to that repository (`secrets/flux-deploy-key.age`) and the key it decrypts
 secrets with (`secrets/flux-age-key.age`).
 
+### Git over SSH on port 22 (`nebulis.sshPassthrough`)
+
+Forgejo runs in the cluster, but its clients connect to the nodes' port 22 (the
+Cloudflare proxy does not carry SSH). With `nebulis.sshPassthrough.enable`, this
+host's sshd keeps serving everyone as before, and treats the `git` user
+specially: it asks the OpenSSH server inside the Forgejo container for the
+user's keys (`forgejo keys`, sshd's `AuthorizedKeysCommand`), then runs the
+`forgejo serv` command attached to the key there, over SSH. Forgejo's built-in
+SSH server can't be the target: it needs the client's own key, which sshd
+never has.
+
+```nix
+nebulis.sshPassthrough = {
+  enable = true;
+  # cluster IP of the forgejo-ssh Service (apps/forgejo in the kubernetes repo)
+  upstream.host = "10.112.0.22";
+};
+```
+
+- The host logs in to the container with `secrets/ssh-passthrough-key.age`; its
+  public half is in the `forgejo-relay` ConfigMap of the kubernetes repository.
+  To rotate: make a new key, `age`/agenix-encrypt it for the same recipients as
+  in `secrets/agenix-rules.nix`, and change the ConfigMap in the same step.
+- Forgejo writes the path of its binary into every key (`/app/gitea/gitea`),
+  and sshd runs that path here: the module puts its relay there (and at
+  `/usr/local/bin/gitea` and `forgejo`), so it runs in the container instead.
+  `commandPaths` lists them.
+- If Forgejo is down, the `git` user can't log in; nobody else is affected.
+- Check by hand, from the node: `ssh -T git@localhost` (with a registered key)
+  prints Forgejo's greeting.
+
 ## Lighthouse endpoint (Cloudflare tunnel)
 
 `inventory.orbitae.endpoint` is the only address in the fleet. Behind a

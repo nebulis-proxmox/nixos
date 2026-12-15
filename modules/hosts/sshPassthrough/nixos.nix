@@ -64,13 +64,22 @@ in
       mode = "0400";
     };
 
+    # sshd refuses an AuthorizedKeysCommand whose path crosses a directory
+    # others can write to, and /nix/store is group-writable (nixbld): the
+    # command is a copy under /etc/ssh, not the store path or a link to it
+    # (a `mode` makes NixOS copy instead of link).
+    environment.etc."ssh/ssh-passthrough-keys" = {
+      source = lib.getExe keys;
+      mode = "0555";
+    };
+
     # Only this user is relayed. Everyone else is unchanged: Match blocks end
     # the file's global settings, so they come last (extraConfig is appended).
     services.openssh.extraConfig = ''
       Match User ${cfg.user}
         AuthenticationMethods publickey
         AuthorizedKeysFile none
-        AuthorizedKeysCommand ${lib.getExe keys} %u %t %k
+        AuthorizedKeysCommand /etc/ssh/ssh-passthrough-keys %u %t %k
         AuthorizedKeysCommandUser ${cfg.user}
         AcceptEnv GIT_PROTOCOL
         AllowAgentForwarding no

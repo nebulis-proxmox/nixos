@@ -15,9 +15,9 @@
       system = "x86_64-linux";
       inherit (nixpkgs) lib;
 
-      # Forgejo's documented stand-in for GitHub's ubuntu-latest is the node LTS
-      # image (Debian), here from Forgejo's own registry.
-      nodeImage = "data.forgejo.org/oci/node:24-bookworm";
+      # Stand-in for GitHub's ubuntu-latest: Ubuntu with the common tools of
+      # GitHub's runners (also used in Forgejo's documentation).
+      ubuntuImage = "ghcr.io/catthehacker/ubuntu:act-latest";
 
       # Runner kinds. A job's `runs-on` picks the one declaring that label.
       profiles = {
@@ -30,10 +30,10 @@
         vm-docker = {
           vcpu = 4;
           mem = 4096;
-          images = [ nodeImage ]; # preloaded on the VM's docker disk
+          images = [ ubuntuImage ]; # preloaded on the VM's docker disk
           labels = [
-            "ubuntu-latest:docker://${nodeImage}"
-            "docker:docker://${nodeImage}"
+            "ubuntu-latest:docker://${ubuntuImage}"
+            "docker:docker://${ubuntuImage}"
           ];
         };
       };

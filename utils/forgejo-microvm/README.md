@@ -17,15 +17,14 @@ controller.py (root, on the node), every 3 s
 | `runs-on` | vCPU | memory | job runs in |
 |---|---|---|---|
 | `vm-small` | 2 | 2 GiB | the VM |
-| `ubuntu-latest`, `docker` | 4 | 4 GiB | a `node:24-bookworm` container, dockerd in the VM |
+| `ubuntu-latest`, `docker` | 4 | 4 GiB | a `catthehacker/ubuntu:act-latest` container, dockerd in the VM |
 
 A profile is an entry in `flake.nix`. `slots` there is the number of VMs that
 can run at once; further jobs wait in Forgejo's queue.
 
-`ubuntu-latest` follows Forgejo's documentation, which mimics GitHub's label
-with the Node LTS image. It is Debian, not Ubuntu, and carries far fewer tools
-than GitHub's runners; `ghcr.io/catthehacker/ubuntu:act-latest` (about 570 MiB
-compressed, against 390) is the usual alternative.
+`ubuntu-latest` uses `ghcr.io/catthehacker/ubuntu:act-latest`: Ubuntu with
+the common tools of GitHub's runners, though far from all of them. The tag
+moves; it is picked up when the preloaded disk is rebuilt.
 
 ## Preloaded images
 
@@ -57,10 +56,10 @@ later. The node's configuration is not touched.
 
 | | |
 |---|---|
-| Dispatch to job started, queue empty | about 10 s (`vm-small`), 15 s (`ubuntu-latest`) |
-| VM lifetime | 10 s (`vm-small`, `echo`), 17 s (`ubuntu-latest`, checkout) |
-| Warm-up VM | 28 s, 1.7 GiB on disk |
-| `ubuntu-latest` job itself, preloaded / not | 1–2 s / 14 s |
+| Dispatch to job started, queue empty | about 10 s (`vm-small`), 17 s (`ubuntu-latest`) |
+| VM lifetime | 10 s (`vm-small`, `echo`), 21 s (`ubuntu-latest`, checkout) |
+| Warm-up VM | 34 s, 2.4 GiB on disk |
+| `ubuntu-latest` job itself, preloaded | 2 s |
 | Controller restarted during a job | the job finished, the new controller cleaned up |
 | 3 jobs, 2 slots | two ran at once, the third started when a slot freed |
 | Reachable from a VM | internet, Forgejo :3000 |

@@ -24,6 +24,9 @@
     # The mesh: services.orbitae (nixosModules.mesh) and pkgs.orbitae.
     orbitae.url = "github:nwmqpa-vibecoded/orbitae";
     orbitae.inputs.nixpkgs.follows = "nixpkgs";
+    # Virtual machines for the Forgejo runners (nebulis.forgejoRunners).
+    microvm.url = "github:astro/microvm.nix";
+    microvm.inputs.nixpkgs.follows = "nixpkgs";
   };
 
   outputs =

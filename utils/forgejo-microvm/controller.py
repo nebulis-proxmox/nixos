@@ -5,6 +5,12 @@ Polls the organisation's waiting jobs; for each one whose `runs-on` matches a VM
 profile, registers an ephemeral runner, boots a VM bound to that job attempt
 (`one-job --handle`) and removes everything when it powers off. With nothing
 queued, no VM, tap or firewall table exists.
+
+Each VM runs in its own transient systemd units and its state is on disk, so
+jobs survive a restart of this controller, which picks them up again.
+
+Profiles with container images get them preloaded: a warm-up VM pulls them onto
+a "golden" docker disk, and every job VM starts from a reflink copy of it.
 """
 
 import json
@@ -31,8 +37,12 @@ GRACE = 60
 UPLINK = os.environ.get("UPLINK", "enp7s0")
 NODE_IP = os.environ.get("NODE_IP", "116.202.53.235")
 
-PROFILES = sorted({p.name.rsplit("-", 1)[0] for p in VMS.iterdir()})
-SLOTS = sorted({int(p.name.rsplit("-", 1)[1]) for p in VMS.iterdir()})
+PRELOAD = os.environ.get("PRELOAD", "1") == "1"
+REFRESH = float(os.environ.get("REFRESH_DAYS", "7")) * 86400
+
+PROFILES = json.loads((VMS / "profiles.json").read_text())
+SLOTS = sorted({int(p.name.rsplit("-", 1)[1]) for p in VMS.iterdir() if p.name != "profiles.json"})
+LABELS = {label: name for name, p in PROFILES.items() for label in p["labels"]}
 
 
 def log(*args):
@@ -80,58 +90,79 @@ table inet fjvm {{
 """)
 
 
+def golden(profile):
+    return STATE / f"golden-{profile}.img"
+
+
+def golden_state(profile):
+    """(usable, fresh) for the profile's preloaded disk."""
+    disk, meta = golden(profile), golden(profile).with_suffix(".json")
+    if not (disk.exists() and meta.exists()):
+        return False, False
+    usable = json.loads(meta.read_text()) == PROFILES[profile]["images"]
+    return usable, usable and time.time() - disk.stat().st_mtime < REFRESH
+
+
 class VM:
-    def __init__(self, slot, profile, job):
-        self.slot, self.profile, self.job = slot, profile, job
+    """A VM in a slot: running one job, or (job None) warming up a golden disk."""
+
+    def __init__(self, slot, profile, job, runner=None, started=None):
+        self.slot, self.profile, self.job, self.runner = slot, profile, job, runner
+        self.started = started or time.time()
         self.tap, self.dir = f"fjvm{slot}", STATE / f"slot-{slot}"
-        self.procs, self.runner = [], None
-        self.started = time.time()
+
+    @property
+    def what(self):
+        return f"job {self.job['id']}" if self.job else f"warm-up of {self.profile}"
+
+    def unit(self, kind):
+        return f"fj-vm{self.slot}-{kind}.service"
 
     def start(self):
         shutil.rmtree(self.dir, ignore_errors=True)
         (self.dir / "job").mkdir(parents=True, mode=0o700)
-        runner = api("POST", f"/orgs/{ORG}/actions/runners",
-                     {"name": f"{self.profile}-{self.job['id']}-{self.job['attempt']}", "ephemeral": True})
-        self.runner = runner["id"]
-        for name, value in (("instance", FORGEJO), ("uuid", runner["uuid"]),
-                            ("token", runner["token"]), ("handle", self.job["handle"]),
-                            ("timeout", str(int(JOB_TIMEOUT)))):
-            path = self.dir / "job" / name
-            path.touch(mode=0o600)
-            path.write_text(value)
+        if self.job:
+            runner = api("POST", f"/orgs/{ORG}/actions/runners",
+                         {"name": f"{self.profile}-{self.job['id']}-{self.job['attempt']}", "ephemeral": True})
+            self.runner = runner["id"]
+            for name, value in (("instance", FORGEJO), ("uuid", runner["uuid"]),
+                                ("token", runner["token"]), ("handle", self.job["handle"]),
+                                ("timeout", str(int(JOB_TIMEOUT)))):
+                path = self.dir / "job" / name
+                path.touch(mode=0o600)
+                path.write_text(value)
+            if PRELOAD and PROFILES[self.profile]["images"]:
+                run("cp", "--reflink=auto", "--sparse=always", str(golden(self.profile)),
+                    str(self.dir / "scratch.img"))
+        else:
+            (self.dir / "job" / "prepare").touch()
+        # Outside job/, which is all the VM can see.
+        (self.dir / "vm.json").write_text(json.dumps(
+            {"profile": self.profile, "job": self.job, "runner": self.runner, "started": self.started}))
         firewall()
         run("ip", "link", "del", self.tap, check=False)
         run("ip", "tuntap", "add", "dev", self.tap, "mode", "tap", "multi_queue", "vnet_hdr")
         run("ip", "addr", "add", f"10.200.{self.slot}.1/24", "dev", self.tap)
         run("ip", "link", "set", self.tap, "up")
         vm = VMS / f"{self.profile}-{self.slot}" / "bin"
-        self.spawn(vm / "virtiofsd-run", "virtiofsd.log")
+        self.spawn("fs", vm / "virtiofsd-run", "virtiofsd.log")
         for _ in range(100):
             if any(self.dir.glob("*virtiofs*.sock")):
                 break
             time.sleep(0.05)
-        self.spawn(vm / "microvm-run", "console.log")
+        self.spawn("vm", vm / "microvm-run", "console.log")
 
-    def spawn(self, binary, logfile):
-        with open(self.dir / logfile, "wb") as out:
-            self.procs.append(subprocess.Popen(
-                [str(binary)], cwd=self.dir, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, start_new_session=True))
+    def spawn(self, kind, binary, logfile):
+        run("systemd-run", "--quiet", "--collect", f"--unit={self.unit(kind)}",
+            f"--working-directory={self.dir}", f"--setenv=PATH={os.environ['PATH']}",
+            f"--property=StandardOutput=truncate:{self.dir / logfile}", str(binary))
 
     def done(self):
-        return len(self.procs) == 2 and self.procs[1].poll() is not None
+        state = run("systemctl", "is-active", self.unit("vm"), check=False).strip()
+        return state not in ("active", "activating", "deactivating")
 
     def stop(self):
-        for proc in reversed(self.procs):
-            for sig in (signal.SIGTERM, signal.SIGKILL):
-                try:
-                    os.killpg(proc.pid, sig)
-                    proc.wait(timeout=5)
-                    break
-                except ProcessLookupError:
-                    break
-                except subprocess.TimeoutExpired:
-                    continue
+        run("systemctl", "stop", self.unit("vm"), self.unit("fs"), check=False)
         run("ip", "link", "del", self.tap, check=False)
         if self.runner:
             try:  # Forgejo drops an ephemeral runner itself once it ran its job.
@@ -139,56 +170,89 @@ class VM:
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     log("could not delete runner", self.runner, e)
+        if not self.job and (self.dir / "job" / "prepared").exists():
+            os.replace(self.dir / "scratch.img", golden(self.profile))
+            os.utime(golden(self.profile))
+            golden(self.profile).with_suffix(".json").write_text(json.dumps(PROFILES[self.profile]["images"]))
+            log(f"{self.profile}: preloaded disk ready")
         console = self.dir / "console.log"
         if console.exists():  # kept for debugging; the secrets are not
-            shutil.copy(console, STATE / f"job-{self.job['id']}-{self.job['attempt']}.log")
+            name = f"job-{self.job['id']}-{self.job['attempt']}" if self.job else f"warmup-{self.profile}"
+            shutil.copy(console, STATE / f"{name}.log")
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
+def adopt():
+    """VMs left running by a previous controller."""
+    running = {}
+    for directory in STATE.glob("slot-*"):
+        slot = int(directory.name.split("-")[1])
+        try:
+            state = json.loads((directory / "vm.json").read_text())
+        except (OSError, ValueError):
+            shutil.rmtree(directory, ignore_errors=True)
+            continue
+        running[slot] = VM(slot, **state)
+        log(f"slot {slot}: picked up {running[slot].what}")
+    return running
+
+
 def main():
-    running, tries = {}, {}  # slot -> VM, job handle -> boots
+    tries, warmed = {}, {}  # job handle -> boots; profile -> last warm-up
+    # Stopping the controller leaves the VMs running: they finish their jobs.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log(f"watching {ORG} for {', '.join(PROFILES)}; {len(SLOTS)} slots")
-    try:
-        while True:
-            for slot, vm in list(running.items()):
-                age = time.time() - vm.started
-                if vm.done() or age > JOB_TIMEOUT + GRACE:
-                    log(f"slot {slot}: job {vm.job['id']} "
-                        f"{'VM powered off' if vm.done() else 'TIMED OUT, killing VM'} after {age:.1f}s")
-                    vm.stop()
-                    del running[slot]
-                    if not running:
-                        run("nft", "delete", "table", "inet", "fjvm", check=False)
-            try:
-                jobs = api("GET", f"/orgs/{ORG}/actions/runners/jobs?labels={','.join(PROFILES)}") or []
-            except OSError as e:
-                log("poll failed:", e)
-                jobs = []
-            for job in sorted(jobs, key=lambda j: j["id"]):
-                handle = job["handle"]
-                busy = {vm.job["handle"] for vm in running.values()}
-                free = [s for s in SLOTS if s not in running]
-                profile = next((p for p in PROFILES if job["runs_on"] == [p]), None)
-                if job["status"] != "waiting" or handle in busy or not free or not profile:
-                    continue
-                if tries.get(handle, 0) >= 3:
-                    continue
-                tries[handle] = tries.get(handle, 0) + 1
-                vm = running[free[0]] = VM(free[0], profile, job)
-                log(f"slot {vm.slot}: starting {profile} for job {job['id']} ({job['name']})")
-                try:
-                    vm.start()
-                except Exception as e:  # keep serving the other jobs
-                    log(f"slot {vm.slot}: start failed: {e}")
-                    vm.stop()
-                    del running[vm.slot]
-            time.sleep(POLL)
-    finally:
-        for vm in running.values():
+    log(f"watching {ORG} for {', '.join(LABELS)}; {len(SLOTS)} slots")
+    running = adopt()
+
+    def launch(vm):
+        running[vm.slot] = vm
+        log(f"slot {vm.slot}: starting {vm.profile} for {vm.what}")
+        try:
+            vm.start()
+        except Exception as e:  # keep serving the other jobs
+            log(f"slot {vm.slot}: start failed: {e} {getattr(e, 'stderr', '')}")
             vm.stop()
-        run("nft", "delete", "table", "inet", "fjvm", check=False)
+            del running[vm.slot]
+
+    while True:
+        for slot, vm in list(running.items()):
+            age = time.time() - vm.started
+            if vm.done() or age > JOB_TIMEOUT + GRACE:
+                log(f"slot {slot}: {vm.what} "
+                    f"{'VM powered off' if vm.done() else 'TIMED OUT, killing VM'} after {age:.1f}s")
+                vm.stop()
+                del running[slot]
+        if not running:
+            run("nft", "delete", "table", "inet", "fjvm", check=False)
+
+        for name, profile in PROFILES.items():
+            free = [s for s in SLOTS if s not in running]
+            warming = any(vm.job is None and vm.profile == name for vm in running.values())
+            if (PRELOAD and profile["images"] and free and not warming
+                    and not golden_state(name)[1] and time.time() - warmed.get(name, 0) > 600):
+                warmed[name] = time.time()
+                launch(VM(free[0], name, None))
+
+        try:
+            jobs = api("GET", f"/orgs/{ORG}/actions/runners/jobs?labels={','.join(LABELS)}") or []
+        except OSError as e:
+            log("poll failed:", e)
+            jobs = []
+        for job in sorted(jobs, key=lambda j: j["id"]):
+            handle = job["handle"]
+            busy = {vm.job["handle"] for vm in running.values() if vm.job}
+            free = [s for s in SLOTS if s not in running]
+            profile = LABELS.get(job["runs_on"][0]) if len(job["runs_on"]) == 1 else None
+            if job["status"] != "waiting" or handle in busy or not free or not profile:
+                continue
+            if PRELOAD and PROFILES[profile]["images"] and not golden_state(profile)[0]:
+                continue  # waits for the warm-up
+            if tries.get(handle, 0) >= 3:
+                continue
+            tries[handle] = tries.get(handle, 0) + 1
+            launch(VM(free[0], profile, job))
+        time.sleep(POLL)
 
 
 if __name__ == "__main__":

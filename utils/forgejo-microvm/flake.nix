@@ -15,19 +15,26 @@
       system = "x86_64-linux";
       inherit (nixpkgs) lib;
 
-      # One runner kind per `runs-on` label.
+      # Forgejo's documented stand-in for GitHub's ubuntu-latest is the node LTS
+      # image (Debian), here from Forgejo's own registry.
+      nodeImage = "data.forgejo.org/oci/node:24-bookworm";
+
+      # Runner kinds. A job's `runs-on` picks the one declaring that label.
       profiles = {
         vm-small = {
           vcpu = 2;
           mem = 2048;
-          docker = false;
-          label = "vm-small:host";
+          images = [ ]; # no docker: jobs run in the VM
+          labels = [ "vm-small:host" ];
         };
         vm-docker = {
           vcpu = 4;
           mem = 4096;
-          docker = true;
-          label = "vm-docker:docker://alpine:3.22";
+          images = [ nodeImage ]; # preloaded on the VM's docker disk
+          labels = [
+            "ubuntu-latest:docker://${nodeImage}"
+            "docker:docker://${nodeImage}"
+          ];
         };
       };
       # Concurrent VMs: each slot has its own tap and subnet.
@@ -46,7 +53,21 @@
     in
     {
       packages.${system}.default = nixpkgs.legacyPackages.${system}.linkFarm "forgejo-runner-vms" (
-        lib.concatMap (
+        [
+          {
+            # What the controller needs to know about each profile.
+            name = "profiles.json";
+            path = nixpkgs.legacyPackages.${system}.writeText "profiles.json" (
+              builtins.toJSON (
+                lib.mapAttrs (_: p: {
+                  inherit (p) images;
+                  labels = map (l: lib.head (lib.splitString ":" l)) p.labels;
+                }) profiles
+              )
+            );
+          }
+        ]
+        ++ lib.concatMap (
           name:
           map (slot: {
             name = "${name}-${toString slot}";

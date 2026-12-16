@@ -17,10 +17,29 @@ controller.py (root, on the node), every 3 s
 | `runs-on` | vCPU | memory | job runs in |
 |---|---|---|---|
 | `vm-small` | 2 | 2 GiB | the VM |
-| `vm-docker` | 4 | 4 GiB | an `alpine` container, dockerd in the VM (8 GiB scratch disk) |
+| `ubuntu-latest`, `docker` | 4 | 4 GiB | a `node:24-bookworm` container, dockerd in the VM |
 
 A profile is an entry in `flake.nix`. `slots` there is the number of VMs that
 can run at once; further jobs wait in Forgejo's queue.
+
+`ubuntu-latest` follows Forgejo's documentation, which mimics GitHub's label
+with the Node LTS image. It is Debian, not Ubuntu, and carries far fewer tools
+than GitHub's runners; `ghcr.io/catthehacker/ubuntu:act-latest` (about 570 MiB
+compressed, against 390) is the usual alternative.
+
+## Preloaded images
+
+A profile's `images` are pulled once by a warm-up VM onto
+`/var/lib/fjvm/golden-<profile>.img`; each job VM gets a reflink copy (btrfs:
+instant, and nothing a job writes reaches the original). The disk is rebuilt
+when the image list changes and every `REFRESH_DAYS` (7). `PRELOAD=0` turns it
+off.
+
+## Restarts
+
+Each VM runs in its own transient units (`fj-vm<slot>-vm`, `-fs`) with its
+state in `/var/lib/fjvm/slot-<slot>/vm.json`. Stopping the controller leaves
+them running; the next one picks them up and cleans up after them.
 
 ## Try it
 
@@ -38,8 +57,11 @@ later. The node's configuration is not touched.
 
 | | |
 |---|---|
-| Dispatch to job started, queue empty | about 10 s (poll, boot, registration) |
-| VM lifetime for an `echo` job | 10 s (`vm-small`), 13–14 s (`vm-docker`) |
+| Dispatch to job started, queue empty | about 10 s (`vm-small`), 15 s (`ubuntu-latest`) |
+| VM lifetime | 10 s (`vm-small`, `echo`), 17 s (`ubuntu-latest`, checkout) |
+| Warm-up VM | 28 s, 1.7 GiB on disk |
+| `ubuntu-latest` job itself, preloaded / not | 1–2 s / 14 s |
+| Controller restarted during a job | the job finished, the new controller cleaned up |
 | 3 jobs, 2 slots | two ran at once, the third started when a slot freed |
 | Reachable from a VM | internet, Forgejo :3000 |
 | Not reachable | node (public, tap and WireGuard addresses), cluster API, Forgejo SSH |
@@ -52,7 +74,7 @@ A VM killed from outside (not by the runner's timeout) leaves its job
 
 - A NixOS module: controller service, profiles and slots as options, the
   token as a secret, the VMs built with the host.
-- Caches: a registry mirror and a Nix store cache.
+- Caches: actions cache, registry mirror, Nix store. Images are not pinned by digest.
 - An overall memory budget (slots are counted, not weighed).
 - Repository- or user-level runners: only one organisation is watched.
 - `runs-on` must name exactly one profile.

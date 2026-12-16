@@ -3,6 +3,7 @@
 { lib, pkgs, profile, slot, ... }:
 let
   n = toString slot;
+  docker = profile.images != [ ];
 in
 {
   system.stateVersion = "26.05";
@@ -39,20 +40,20 @@ in
         mountPoint = "/job";
       }
     ];
-    volumes = lib.optional profile.docker {
+    volumes = lib.optional docker {
       image = "scratch.img";
       mountPoint = "/var/lib/docker";
-      size = 8192;
+      size = 20480; # sparse; the controller puts a copy of the preloaded disk here
     };
   };
 
-  virtualisation.docker.enable = profile.docker;
+  virtualisation.docker.enable = docker;
 
   systemd.services.fj-runner = {
     wantedBy = [ "multi-user.target" ];
-    after = [ "network-online.target" ] ++ lib.optional profile.docker "docker.service";
+    after = [ "network-online.target" ] ++ lib.optional docker "docker.service";
     wants = [ "network-online.target" ];
-    path = with pkgs; [ bash coreutils curl git gnugrep gnused hostname nodejs procps util-linux ];
+    path = lib.optional docker pkgs.docker ++ (with pkgs; [ bash coreutils curl git gnugrep gnused hostname nodejs procps util-linux ]);
     serviceConfig = {
       Type = "oneshot";
       StateDirectory = "fj-runner";
@@ -62,6 +63,12 @@ in
       ExecStopPost = "${pkgs.systemd}/bin/systemctl --no-block poweroff";
     };
     script = ''
+      # Warm-up run: fill the docker disk, which the controller then keeps.
+      if [ -e /job/prepare ]; then
+        for image in ${lib.escapeShellArgs profile.images}; do docker pull --quiet "$image"; done
+        touch /job/prepared
+        exit 0
+      fi
       cat > config.yml <<CFG
       runner:
         timeout: $(cat /job/timeout)s
@@ -71,7 +78,8 @@ in
       # Exits at once if another runner already took this job attempt.
       ${pkgs.forgejo-runner}/bin/forgejo-runner -c config.yml one-job \
         --url "$(cat /job/instance)" --uuid "$(cat /job/uuid)" --token-url file:/job/token \
-        --label ${lib.escapeShellArg profile.label} --handle "$(cat /job/handle)"
+        ${lib.concatMapStringsSep " " (l: "--label ${lib.escapeShellArg l}") profile.labels} \
+        --handle "$(cat /job/handle)"
     '';
   };
 }

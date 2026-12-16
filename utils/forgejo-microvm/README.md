@@ -1,51 +1,58 @@
-# Forgejo runner in a throwaway microVM (proof of concept)
+# Forgejo runners in on-demand microVMs (proof of concept)
 
 One NixOS microVM (cloud-hypervisor, via [microvm.nix](https://github.com/astro/microvm.nix))
-per CI job. The VM boots, registers nothing itself (the host pre-registered an
-**ephemeral** runner with a shared secret), runs one job with
-`forgejo-runner one-job`, and powers off. Nothing is shared with the node but
-a per-run directory holding the secret, mounted with virtiofs.
+per CI job, booted only when a job is queued. With an empty queue there is no
+VM, tap or firewall table; only `controller.py` polling Forgejo.
 
 ```text
-run.sh (root, on the node)
-  forgejo forgejo-cli actions register --ephemeral --secret S   (org scope)
-  tap fjvm0 + nft table inet fjvm   10.200.0.0/24, NAT to the internet only
-  virtiofsd-run, microvm-run        boots result/ (vm.nix)
-    fj-runner.service               create-runner-file; one-job --wait; poweroff
+controller.py (root, on the node), every 3 s
+  GET  /api/v1/orgs/{org}/actions/runners/jobs      waiting jobs and their handles
+  POST /api/v1/orgs/{org}/actions/runners           ephemeral runner: uuid, token
+  tap fjvm<slot> + nft table inet fjvm              internet and Forgejo :3000 only
+  boot <profile>-<slot>                             /job: instance, uuid, token, handle, timeout
+    fj-runner.service                               forgejo-runner one-job --handle; poweroff
+  on power-off: remove tap, runner, slot directory
 ```
 
-Labels: `vm-host` (the job runs in the VM itself) and `vm-docker`
-(`docker://alpine:3.22`, dockerd inside the VM).
+| `runs-on` | vCPU | memory | job runs in |
+|---|---|---|---|
+| `vm-small` | 2 | 2 GiB | the VM |
+| `vm-docker` | 4 | 4 GiB | an `alpine` container, dockerd in the VM (8 GiB scratch disk) |
+
+A profile is an entry in `flake.nix`. `slots` there is the number of VMs that
+can run at once; further jobs wait in Forgejo's queue.
 
 ## Try it
 
 ```bash
-nix build ./utils/forgejo-microvm     # on the node (x86_64-linux)
-./run.sh                              # as root, on the node; then queue a job
+nix build ./utils/forgejo-microvm -o result     # on the node (x86_64-linux)
+FORGEJO=http://<forgejo ClusterIP>:3000 VMS=$PWD/result \
+  TOKEN_FILE=<file with a write:organization token> ./utils/forgejo-microvm/controller.py
 ```
 
-The node's configuration is not touched: `run.sh` creates a tap and an nft
-table, both removed with `ip link del fjvm0; nft delete table inet fjvm`.
+`JOB_TIMEOUT` (seconds, default 3600) is enforced by the runner, which reports
+the job as cancelled and powers off; the controller kills a VM still up 60 s
+later. The node's configuration is not touched.
 
 ## What was measured (bm01, AMD 5950X)
 
 | | |
 |---|---|
-| Kernel + init to the runner starting | about 8 s (includes starting virtiofsd and cloud-hypervisor) |
-| Whole VM lifetime for a hello-world job | 16 s (host label), 16 s (docker label, `alpine` pulled from Docker Hub) |
-| Inside the VM | own kernel (6.18), 4 vCPUs, 4 GiB, `/dev/kvm` available (nested virtualization works) |
-| Reachable from the VM | internet, and Forgejo's pod on :3000 |
-| Not reachable from the VM | the node (116.202.53.235), the cluster (10.112/16, 10.244/16), other private ranges |
+| Dispatch to job started, queue empty | about 10 s (poll, boot, registration) |
+| VM lifetime for an `echo` job | 10 s (`vm-small`), 13–14 s (`vm-docker`) |
+| 3 jobs, 2 slots | two ran at once, the third started when a slot freed |
+| Reachable from a VM | internet, Forgejo :3000 |
+| Not reachable | node (public, tap and WireGuard addresses), cluster API, Forgejo SSH |
+| Job already taken or gone | `one-job --handle` exits after 1 s, the VM powers off |
+
+A VM killed from outside (not by the runner's timeout) leaves its job
+`running` in Forgejo until Forgejo's own sweep of dead tasks.
 
 ## Not done yet
 
-- A NixOS module (`nebulis.forgejoRunners`): a templated systemd unit, a pool of N VMs
-  restarted clean after each job, the tap/nft setup as NixOS configuration.
-- Persistent caches (a registry mirror, a Nix store cache) so image pulls are not repeated.
-- Resource limits per VM beyond vCPU and memory, and a job timeout.
-- Registration flow that does not exec into the Forgejo pod (an API token scoped to
-  runner registration, or `POST /api/v1/orgs/{org}/actions/runners`).
-- `create-runner-file` is deprecated in runner v13: declare the connection in the
-  runner's configuration instead.
-- Secrets reach jobs through Forgejo as usual; a job can read its own VM's `/job`
-  (the runner secret of an ephemeral runner, useless after its one job).
+- A NixOS module: controller service, profiles and slots as options, the
+  token as a secret, the VMs built with the host.
+- Caches: a registry mirror and a Nix store cache.
+- An overall memory budget (slots are counted, not weighed).
+- Repository- or user-level runners: only one organisation is watched.
+- `runs-on` must name exactly one profile.

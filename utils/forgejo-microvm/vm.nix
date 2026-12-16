@@ -1,4 +1,9 @@
-{ config, lib, pkgs, ... }:
+# A runner VM of one profile in one slot. Everything per job comes from /job,
+# the slot's directory on the node: instance, uuid, token, handle, timeout.
+{ lib, pkgs, profile, slot, ... }:
+let
+  n = toString slot;
+in
 {
   system.stateVersion = "26.05";
   networking = {
@@ -10,72 +15,63 @@
   };
   systemd.network.networks."10-uplink" = {
     matchConfig.Type = "ether";
-    address = [ "10.200.0.2/24" ];
-    routes = [ { Gateway = "10.200.0.1"; } ];
+    address = [ "10.200.${n}.2/24" ];
+    routes = [ { Gateway = "10.200.${n}.1"; } ];
   };
   services.resolved.enable = false;
 
   microvm = {
     hypervisor = "cloud-hypervisor";
-    vcpu = 4;
-    mem = 4096;
+    inherit (profile) vcpu mem;
     interfaces = [
       {
         type = "tap";
-        id = "fjvm0";
-        mac = "02:00:00:00:00:02";
+        id = "fjvm${n}";
+        mac = "02:00:00:00:00:1${n}";
       }
     ];
+    # Relative paths: the controller starts each VM in its slot's directory.
     shares = [
       {
-        # Per-run directory on the host: instance, name, secret.
         proto = "virtiofs";
         tag = "job";
-        source = "/run/fjvm/job";
+        source = "job";
         mountPoint = "/job";
       }
     ];
-    volumes = [
-      {
-        image = "/var/lib/fjvm/scratch.img";
-        mountPoint = "/var/lib/docker";
-        size = 8192;
-      }
-    ];
+    volumes = lib.optional profile.docker {
+      image = "scratch.img";
+      mountPoint = "/var/lib/docker";
+      size = 8192;
+    };
   };
 
-  virtualisation.docker.enable = true;
-  environment.systemPackages = [ pkgs.git pkgs.nodejs pkgs.curl ];
+  virtualisation.docker.enable = profile.docker;
 
   systemd.services.fj-runner = {
     wantedBy = [ "multi-user.target" ];
-    after = [ "network-online.target" "docker.service" ];
+    after = [ "network-online.target" ] ++ lib.optional profile.docker "docker.service";
     wants = [ "network-online.target" ];
-    path = [ pkgs.docker pkgs.git pkgs.nodejs pkgs.coreutils pkgs.bash pkgs.curl pkgs.procps pkgs.hostname pkgs.util-linux pkgs.gnugrep pkgs.gnused ];
+    path = with pkgs; [ bash coreutils curl git gnugrep gnused hostname nodejs procps util-linux ];
     serviceConfig = {
-      WorkingDirectory = "/var/lib/fj-runner";
-      StateDirectory = "fj-runner";
       Type = "oneshot";
+      StateDirectory = "fj-runner";
+      WorkingDirectory = "/var/lib/fj-runner";
       StandardOutput = "journal+console";
       StandardError = "journal+console";
       ExecStopPost = "${pkgs.systemd}/bin/systemctl --no-block poweroff";
     };
     script = ''
-      date +%s.%N > /job/vm-started || true
-      instance=$(cat /job/instance); name=$(cat /job/name); secret=$(cat /job/secret)
       cat > config.yml <<CFG
-      log:
-        level: debug
       runner:
-        file: .runner
-        capacity: 1
-        labels: ["vm-host:host", "vm-docker:docker://alpine:3.22"]
+        timeout: $(cat /job/timeout)s
       container:
         network: host
       CFG
-      ${pkgs.forgejo-runner}/bin/forgejo-runner -c config.yml create-runner-file \
-        --instance "$instance" --name "$name" --secret "$secret"
-      ${pkgs.forgejo-runner}/bin/forgejo-runner -c config.yml one-job --wait
+      # Exits at once if another runner already took this job attempt.
+      ${pkgs.forgejo-runner}/bin/forgejo-runner -c config.yml one-job \
+        --url "$(cat /job/instance)" --uuid "$(cat /job/uuid)" --token-url file:/job/token \
+        --label ${lib.escapeShellArg profile.label} --handle "$(cat /job/handle)"
     '';
   };
 }

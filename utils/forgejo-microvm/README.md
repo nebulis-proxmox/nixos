@@ -34,6 +34,23 @@ instant, and nothing a job writes reaches the original). The disk is rebuilt
 when the image list changes and every `REFRESH_DAYS` (7). `PRELOAD=0` turns it
 off.
 
+## Cache and image mirror
+
+Both run on the node as transient units, on `10.200.255.1` (a dummy interface),
+with their data under `/persist/save/apps/fj-runner-cache`.
+
+- **Actions cache** (`fj-cache-<org>`): one `forgejo-runner cache-server` per
+  organisation in `ORGS`, each with its own directory, secret and port. A VM
+  gets its organisation's secret and the firewall only lets it connect to that
+  port, so a job can't read or write another organisation's cache. Within an
+  organisation a job runs as root in its VM and can read that secret: treat the
+  organisation's cache as shared by all its repositories.
+- **Image mirror** (`fj-mirror`): a read-only pull-through cache of Docker Hub,
+  shared by all (public images only, no credentials). Used for `services:` and
+  Docker Hub job images. It made no measurable difference to job time from this
+  node (`postgres:17`: 6-9 s with it, 7-8 s without); what it saves is Docker
+  Hub's pull limit.
+
 ## Restarts
 
 Each VM runs in its own transient units (`fj-vm<slot>-vm`, `-fs`) with its
@@ -45,7 +62,7 @@ them running; the next one picks them up and cleans up after them.
 ```bash
 nix build ./utils/forgejo-microvm -o result     # on the node (x86_64-linux)
 FORGEJO=http://<forgejo ClusterIP>:3000 VMS=$PWD/result \
-  TOKEN_FILE=<file with a write:organization token> ./utils/forgejo-microvm/controller.py
+  ORGS=nebulis-infrastructure TOKEN_FILE=<file with a write:organization token> ./utils/forgejo-microvm/controller.py
 ```
 
 `JOB_TIMEOUT` (seconds, default 3600) is enforced by the runner, which reports
@@ -73,7 +90,7 @@ A VM killed from outside (not by the runner's timeout) leaves its job
 
 - A NixOS module: controller service, profiles and slots as options, the
   token as a secret, the VMs built with the host.
-- Caches: actions cache, registry mirror, Nix store. Images are not pinned by digest.
+- A Nix binary cache. Size limits for the cache and mirror. Images are not pinned by digest.
 - An overall memory budget (slots are counted, not weighed).
-- Repository- or user-level runners: only one organisation is watched.
+- Repository- or user-level runners: only the organisations in `ORGS` are watched.
 - `runs-on` must name exactly one profile.

@@ -1,5 +1,5 @@
 # A runner VM of one profile in one slot. Everything per job comes from /job,
-# the slot's directory on the node: instance, uuid, token, handle, timeout.
+# the slot's directory on the node: instance, uuid, token, handle, timeout, cache-url, cache-secret.
 { lib, pkgs, profile, slot, ... }:
 let
   n = toString slot;
@@ -15,7 +15,8 @@ in
     nameservers = [ "1.1.1.1" ];
   };
   systemd.network.networks."10-uplink" = {
-    matchConfig.Type = "ether";
+    # The VM's card only: matching by type would also take docker's veth pairs.
+    matchConfig.MACAddress = "02:00:00:00:00:1${n}";
     address = [ "10.200.${n}.2/24" ];
     routes = [ { Gateway = "10.200.${n}.1"; } ];
   };
@@ -47,7 +48,11 @@ in
     };
   };
 
-  virtualisation.docker.enable = docker;
+  virtualisation.docker = {
+    enable = docker;
+    # Docker Hub through the node's mirror; docker falls back to the Hub itself.
+    daemon.settings.registry-mirrors = [ "http://10.200.255.1:5000" ];
+  };
 
   systemd.services.fj-runner = {
     wantedBy = [ "multi-user.target" ];
@@ -72,8 +77,10 @@ in
       cat > config.yml <<CFG
       runner:
         timeout: $(cat /job/timeout)s
-      container:
-        network: host
+      cache:
+        enabled: true
+        external_server: $(cat /job/cache-url)
+        secret_url: file:/job/cache-secret
       CFG
       # Exits at once if another runner already took this job attempt.
       ${pkgs.forgejo-runner}/bin/forgejo-runner -c config.yml one-job \

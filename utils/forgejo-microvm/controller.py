@@ -9,12 +9,18 @@ queued, no VM, tap or firewall table exists.
 Each VM runs in its own transient systemd units and its state is on disk, so
 jobs survive a restart of this controller, which picks them up again.
 
+Two services run on the node for the VMs, on 10.200.255.1: a pull-through mirror
+of Docker Hub, and one actions cache server per organisation (own directory,
+secret and port; a VM can only connect to its organisation's).
+
 Profiles with container images get them preloaded: a warm-up VM pulls them onto
 a "golden" docker disk, and every job VM starts from a reflink copy of it.
 """
 
 import json
 import os
+import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -24,11 +30,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ORG = os.environ.get("ORG", "nebulis-infrastructure")
+ORGS = os.environ.get("ORGS", "nebulis-infrastructure").split(",")
 FORGEJO = os.environ["FORGEJO"]  # reachable from node and VMs, e.g. http://10.112.x.y:3000
 TOKEN = Path(os.environ["TOKEN_FILE"]).read_text().strip()  # scope write:organization
 VMS = Path(os.environ["VMS"])  # the flake's result: <profile>-<slot>/bin/...
 STATE = Path(os.environ.get("STATE", "/var/lib/fjvm"))
+CACHE = Path(os.environ.get("CACHE", "/persist/save/apps/fj-runner-cache"))
+SERVICES_IP = "10.200.255.1"
+MIRROR_PORT = 5000
 POLL = float(os.environ.get("POLL", "3"))
 JOB_TIMEOUT = float(os.environ.get("JOB_TIMEOUT", "3600"))
 # The runner stops a job at JOB_TIMEOUT and reports it; the VM is killed this
@@ -41,7 +50,7 @@ PRELOAD = os.environ.get("PRELOAD", "1") == "1"
 REFRESH = float(os.environ.get("REFRESH_DAYS", "7")) * 86400
 
 PROFILES = json.loads((VMS / "profiles.json").read_text())
-SLOTS = sorted({int(p.name.rsplit("-", 1)[1]) for p in VMS.iterdir() if p.name != "profiles.json"})
+SLOTS = sorted({int(m[1]) for p in VMS.iterdir() if (m := re.search(r"-(\d+)$", p.name))})
 LABELS = {label: name for name, p in PROFILES.items() for label in p["labels"]}
 
 
@@ -69,6 +78,13 @@ def firewall():
     """VMs reach the internet and Forgejo, nothing else of the node or cluster."""
     pod = run("kubectl", "-n", "apps", "get", "pod", "-l", "app=forgejo",
               "-o", "jsonpath={.items[0].status.podIP}").strip()
+    allow = ""
+    for state in STATE.glob("slot-*/vm.json"):
+        slot = int(state.parent.name.split("-")[1])
+        org = json.loads(state.read_text()).get("org")
+        ports = [MIRROR_PORT] + ([cache_port(org)] if org else [])
+        allow += (f'    iifname "fjvm{slot}" ip daddr {SERVICES_IP} tcp dport '
+                  f'{{ {", ".join(map(str, ports))} }} accept\n')
     run("nft", "-f", "-", input=f"""
 table inet fjvm
 delete table inet fjvm
@@ -80,7 +96,7 @@ table inet fjvm {{
   }}
   chain input {{
     type filter hook input priority -10; policy accept;
-    iifname "fjvm*" ct state new drop
+{allow}    iifname "fjvm*" ct state new drop
   }}
   chain nat {{
     type nat hook postrouting priority 100; policy accept;
@@ -103,11 +119,77 @@ def golden_state(profile):
     return usable, usable and time.time() - disk.stat().st_mtime < REFRESH
 
 
+def cache_port(org):
+    """Stable across restarts and changes of ORGS."""
+    path = CACHE / f"{org}.port"
+    if not path.exists():
+        used = {int(p.read_text()) for p in CACHE.glob("*.port")}
+        path.write_text(str(next(p for p in range(8100, 8200) if p not in used)))
+    return int(path.read_text())
+
+
+def active(unit):
+    return run("systemctl", "is-active", unit, check=False).strip() in ("active", "activating", "deactivating")
+
+
+def service(unit, *command, env=()):
+    if not active(unit):
+        run("systemd-run", "--quiet", "--collect", f"--unit={unit}", "--property=Restart=on-failure",
+            *[f"--setenv={e}" for e in env], *map(str, command))
+
+
+def services():
+    """The image mirror and the per-organisation cache servers. Left running."""
+    CACHE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if run("ip", "link", "show", "fjsvc", check=False) == "":
+        run("ip", "link", "add", "fjsvc", "type", "dummy")
+        run("ip", "addr", "add", f"{SERVICES_IP}/32", "dev", "fjsvc")
+        run("ip", "link", "set", "fjsvc", "up")
+    (CACHE / "mirror.yml").write_text(json.dumps({  # JSON is valid YAML
+        "version": 0.1,
+        "storage": {"filesystem": {"rootdirectory": str(CACHE / "mirror")}},
+        "http": {"addr": f"{SERVICES_IP}:{MIRROR_PORT}"},
+        "proxy": {"remoteurl": "https://registry-1.docker.io"},
+    }))
+    service("fj-mirror.service", VMS / "registry" / "bin" / "registry", "serve", CACHE / "mirror.yml",
+            env=["OTEL_TRACES_EXPORTER=none"])
+    for org in ORGS:
+        secret, config = CACHE / f"{org}.secret", CACHE / f"{org}.yml"
+        if not secret.exists():
+            secret.touch(mode=0o600)
+            secret.write_text(secrets.token_hex(32))
+        config.write_text(json.dumps({"cache": {
+            "dir": str(CACHE / "actions" / org), "host": SERVICES_IP, "port": cache_port(org),
+            "secret_url": f"file:{secret}"}}))
+        service(f"fj-cache-{org}.service", VMS / "forgejo-runner" / "bin" / "forgejo-runner",
+                "-c", config, "cache-server")
+    # Only the VMs (and the node) may talk to these, whatever address they bind.
+    ports = ", ".join(map(str, [MIRROR_PORT, *map(cache_port, ORGS)]))
+    run("nft", "-f", "-", input=f"""
+table inet fjsvc
+delete table inet fjsvc
+table inet fjsvc {{
+  chain input {{
+    type filter hook input priority -11; policy accept;
+    iifname != {{ "lo", "fjvm*" }} tcp dport {{ {ports} }} drop
+  }}
+}}
+""")
+
+
+def allow_services():
+    """An accept in nixos-fw: nft accepts cannot override its final refusal."""
+    rule = ["nixos-fw", "-i", "fjvm+", "-d", SERVICES_IP, "-p", "tcp", "-j", "nixos-fw-accept"]
+    if subprocess.run(["iptables", "-C", *rule], capture_output=True).returncode != 0:
+        run("iptables", "-I", *rule)
+
+
 class VM:
     """A VM in a slot: running one job, or (job None) warming up a golden disk."""
 
-    def __init__(self, slot, profile, job, runner=None, started=None):
+    def __init__(self, slot, profile, job, org=None, runner=None, started=None):
         self.slot, self.profile, self.job, self.runner = slot, profile, job, runner
+        self.org = org
         self.started = started or time.time()
         self.tap, self.dir = f"fjvm{slot}", STATE / f"slot-{slot}"
 
@@ -122,12 +204,14 @@ class VM:
         shutil.rmtree(self.dir, ignore_errors=True)
         (self.dir / "job").mkdir(parents=True, mode=0o700)
         if self.job:
-            runner = api("POST", f"/orgs/{ORG}/actions/runners",
+            runner = api("POST", f"/orgs/{self.org}/actions/runners",
                          {"name": f"{self.profile}-{self.job['id']}-{self.job['attempt']}", "ephemeral": True})
             self.runner = runner["id"]
             for name, value in (("instance", FORGEJO), ("uuid", runner["uuid"]),
                                 ("token", runner["token"]), ("handle", self.job["handle"]),
-                                ("timeout", str(int(JOB_TIMEOUT)))):
+                                ("timeout", str(int(JOB_TIMEOUT))),
+                                ("cache-url", f"http://{SERVICES_IP}:{cache_port(self.org)}/"),
+                                ("cache-secret", (CACHE / f"{self.org}.secret").read_text())):
                 path = self.dir / "job" / name
                 path.touch(mode=0o600)
                 path.write_text(value)
@@ -138,8 +222,9 @@ class VM:
             (self.dir / "job" / "prepare").touch()
         # Outside job/, which is all the VM can see.
         (self.dir / "vm.json").write_text(json.dumps(
-            {"profile": self.profile, "job": self.job, "runner": self.runner, "started": self.started}))
+            {"profile": self.profile, "job": self.job, "org": self.org, "runner": self.runner, "started": self.started}))
         firewall()
+        allow_services()
         run("ip", "link", "del", self.tap, check=False)
         run("ip", "tuntap", "add", "dev", self.tap, "mode", "tap", "multi_queue", "vnet_hdr")
         run("ip", "addr", "add", f"10.200.{self.slot}.1/24", "dev", self.tap)
@@ -166,7 +251,7 @@ class VM:
         run("ip", "link", "del", self.tap, check=False)
         if self.runner:
             try:  # Forgejo drops an ephemeral runner itself once it ran its job.
-                api("DELETE", f"/orgs/{ORG}/actions/runners/{self.runner}")
+                api("DELETE", f"/orgs/{self.org}/actions/runners/{self.runner}")
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     log("could not delete runner", self.runner, e)
@@ -202,7 +287,8 @@ def main():
     # Stopping the controller leaves the VMs running: they finish their jobs.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
-    log(f"watching {ORG} for {', '.join(LABELS)}; {len(SLOTS)} slots")
+    log(f"watching {', '.join(ORGS)} for {', '.join(LABELS)}; {len(SLOTS)} slots")
+    services()
     running = adopt()
 
     def launch(vm):
@@ -234,11 +320,14 @@ def main():
                 warmed[name] = time.time()
                 launch(VM(free[0], name, None))
 
-        try:
-            jobs = api("GET", f"/orgs/{ORG}/actions/runners/jobs?labels={','.join(LABELS)}") or []
-        except OSError as e:
-            log("poll failed:", e)
-            jobs = []
+        jobs = []
+        for org in ORGS:
+            try:
+                found = api("GET", f"/orgs/{org}/actions/runners/jobs?labels={','.join(LABELS)}") or []
+            except OSError as e:
+                log(f"poll of {org} failed:", e)
+                continue
+            jobs += [dict(job, org=org) for job in found]
         for job in sorted(jobs, key=lambda j: j["id"]):
             handle = job["handle"]
             busy = {vm.job["handle"] for vm in running.values() if vm.job}
@@ -251,7 +340,7 @@ def main():
             if tries.get(handle, 0) >= 3:
                 continue
             tries[handle] = tries.get(handle, 0) + 1
-            launch(VM(free[0], profile, job))
+            launch(VM(free[0], profile, job, job["org"]))
         time.sleep(POLL)
 
 

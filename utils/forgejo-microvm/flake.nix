@@ -67,6 +67,17 @@
             );
           }
         ]
+        ++ [
+          # Run by the controller on the node: cache servers and image mirror.
+          {
+            name = "forgejo-runner";
+            path = nixpkgs.legacyPackages.${system}.forgejo-runner;
+          }
+          {
+            name = "registry";
+            path = nixpkgs.legacyPackages.${system}.distribution;
+          }
+        ]
         ++ lib.concatMap (
           name:
           map (slot: {

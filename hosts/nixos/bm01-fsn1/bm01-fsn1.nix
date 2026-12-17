@@ -1,6 +1,7 @@
 # Hetzner dedicated server in Falkenstein (formerly pve.nebulis.dev):
 # Ryzen 9 5950X, 128 GB, six NVMe disks. For now the whole fleet.
 {
+  config,
   inputs,
   ...
 }:
@@ -15,6 +16,8 @@ in
     networking.hostName = "bm01-fsn1";
     system.stateVersion = "26.05";
 
+    age.secrets."forgejo-runners-token".file = inputs.self + "/secrets/forgejo-runners-token.age";
+
     nebulis = {
       shared.base.enable = true;
       # Role and peers come from the inventory and the mesh.
@@ -26,6 +29,12 @@ in
       sshPassthrough = {
         enable = true;
         upstream.host = "10.112.0.22";
+      };
+
+      # Forgejo Actions runners in microVMs.
+      forgejoRunners = {
+        enable = true;
+        tokenFile = config.age.secrets."forgejo-runners-token".path;
       };
 
       disks = {

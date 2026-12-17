@@ -84,5 +84,8 @@ in
   # the git server's container with; its public half is in the manifests
   # (nebulis-proxmox/kubernetes, apps/forgejo)
   "ssh-passthrough-key.age".publicKeys = admins ++ machines;
+  # Forgejo runners (nebulis.forgejoRunners): a Forgejo API token of a site
+  # administrator (read:admin, write:organization)
+  "forgejo-runners-token.age".publicKeys = admins ++ machines;
   # END_SECRETS
 }

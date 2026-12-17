@@ -14,7 +14,9 @@ Forgejo instance in the cluster (not users' own repositories).
 Jobs of `ubuntu-latest` get the VM's docker socket (`docker build`,
 `docker compose`). That makes a job root in its VM, which is thrown away
 afterwards. Ports published by containers are on the VM, not on the job
-container's `localhost`.
+container's `localhost`. Unlike on GitHub, a bind mount of the workspace
+(`-v "$PWD:/w"`) is empty, because the daemon looks for that path on the VM,
+not in the job container.
 
 A `runs-on` must name exactly one label. Change or add profiles with
 `nebulis.forgejoRunners.profiles` (this replaces the whole set). Jobs beyond

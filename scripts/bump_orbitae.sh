@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Take the latest orbitae (main on GitHub, the release binary it pins) into
+# Take the latest orbitae (main on Forgejo, the release binary it pins) into
 # flake.lock, and check that every host still evaluates. Commit flake.lock,
 # then roll it out with scripts/deploy_fleet.sh.
 set -euo pipefail

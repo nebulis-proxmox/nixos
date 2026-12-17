@@ -22,7 +22,7 @@
     nix-index-database.url = "github:Mic92/nix-index-database";
     nix-index-database.inputs.nixpkgs.follows = "nixpkgs";
     # The mesh: services.orbitae (nixosModules.mesh) and pkgs.orbitae.
-    orbitae.url = "github:nwmqpa-vibecoded/orbitae";
+    orbitae.url = "git+https://fj.nebulis.dev/nebulis-infrastructure/orbitae";
     orbitae.inputs.nixpkgs.follows = "nixpkgs";
     # Virtual machines for the Forgejo runners (nebulis.forgejoRunners).
     microvm.url = "github:astro/microvm.nix";

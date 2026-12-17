@@ -275,17 +275,17 @@
         ]
       },
       "locked": {
-        "lastModified": 1796755707,
-        "narHash": "sha256-EySWV3jN4SgL9S6AwGWUwSL/j7BS6fdeUeBy9nmeyb0=",
-        "owner": "nwmqpa-vibecoded",
-        "repo": "orbitae",
-        "rev": "910142ce2a51b32386bcb208aeaafdf37d03678e",
-        "type": "github"
+        "lastModified": 1797530719,
+        "narHash": "sha256-FTnzkroLx6cuufFk2nuPrS0SZt4MiTqbV7Y5JZB8YrU=",
+        "ref": "refs/heads/main",
+        "rev": "06f12a56e488ee5fb3e200d31a15a73de37e9101",
+        "revCount": 22,
+        "type": "git",
+        "url": "https://fj.nebulis.dev/nebulis-infrastructure/orbitae"
       },
       "original": {
-        "owner": "nwmqpa-vibecoded",
-        "repo": "orbitae",
-        "type": "github"
+        "type": "git",
+        "url": "https://fj.nebulis.dev/nebulis-infrastructure/orbitae"
       }
     },
     "root": {

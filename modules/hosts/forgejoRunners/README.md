@@ -11,6 +11,11 @@ Forgejo instance in the cluster (not users' own repositories).
 | `ubuntu-latest`, `docker` | 2 / 4 GiB | 1 | 3 | container `catthehacker/ubuntu:act-latest` |
 | `vm-small` | 2 / 2 GiB | 0 | 2 | directly in the VM (no docker) |
 
+Jobs of `ubuntu-latest` get the VM's docker socket (`docker build`,
+`docker compose`). That makes a job root in its VM, which is thrown away
+afterwards. Ports published by containers are on the VM, not on the job
+container's `localhost`.
+
 A `runs-on` must name exactly one label. Change or add profiles with
 `nebulis.forgejoRunners.profiles` (this replaces the whole set). Jobs beyond
 `max` wait in Forgejo's queue. Kubernetes does not know about the VMs' memory:

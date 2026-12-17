@@ -105,7 +105,12 @@ in
         enabled: true
         external_server: $(cat /job/cache-url)
         secret_url: file:/job/cache-secret
-      CFG
+      ${lib.optionalString docker ''
+        container:
+          # Job containers get the VM's docker socket, as on GitHub. That is
+          # root in this one-job VM.
+          docker_host: automount
+      ''}CFG
       # Exits at once if another runner already took this job attempt.
       ${pkgs.forgejo-runner}/bin/forgejo-runner -c config.yml one-job \
         --url "$(cat /job/instance)" --uuid "$(cat /job/uuid)" --token-url file:/job/token \

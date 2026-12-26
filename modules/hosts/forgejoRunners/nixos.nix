@@ -1,6 +1,6 @@
 # Forgejo runners: a controller (controller.py) boots microVMs
 # (modules/guests/forgejo-runner.nix) for queued jobs, keeps the idle ones
-# waiting, and runs one actions cache server per organisation and a Docker Hub
+# waiting, and runs one actions cache server per organisation or user and a Docker Hub
 # mirror, all as transient units.
 {
   config,

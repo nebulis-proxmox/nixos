@@ -1,8 +1,9 @@
 # Forgejo runners (`nebulis.forgejoRunners`)
 
 Each Actions job runs in its own microVM, which powers off afterwards. The
-VMs run on the node, outside Kubernetes, and serve every organisation of the
-Forgejo instance in the cluster (not users' own repositories).
+VMs run on the node, outside Kubernetes, and serve every organisation and user
+of the Forgejo instance in the cluster. Anyone with an account can therefore run
+code on the node's VMs.
 
 ## Profiles
 
@@ -25,12 +26,12 @@ count up to the sum of `max × memory` (16 GiB by default) as taken.
 
 ## Cache and images
 
-- Each organisation has its own `actions/cache` server, secret and port, and a
-  VM can only reach its own organisation's. Repositories of one organisation
+- Each organisation and user has its own `actions/cache` server, secret and
+  port, and a VM can only reach its owner's. Repositories of one organisation
   share a server: entries are filed per repository, but a hostile job could
   forge another repository of the same organisation.
-- New organisations get a cache within 15 s (at once if they queue a job).
-  Deleting an organisation deletes its cache.
+- New organisations get a cache within 15 s (at once if they queue a job),
+  users with their first job. Deleting either deletes its cache.
 - Docker Hub pulls go through a mirror on the node. Profile images are
   preloaded and refreshed weekly.
 - Neither the caches nor the mirror have a size limit.
@@ -38,7 +39,8 @@ count up to the sum of `max × memory` (16 GiB by default) as taken.
 ## Enabling
 
 `tokenFile` needs an API token of a site administrator with the scopes
-`read:admin` and `write:organization`, for instance as an agenix secret:
+`read:admin`, `write:organization` and `write:repository` (a user's
+runners are registered in the repository), for instance as an agenix secret:
 
     nebulis.forgejoRunners = {
       enable = true;

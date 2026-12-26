@@ -3,18 +3,20 @@
 Watches the instance's waiting jobs. Each job gets a VM of the profile its
 `runs-on` names: an idle one if there is one, a new one otherwise. A VM boots
 without knowing its job; assigning one registers an ephemeral runner in the
-job's organisation and hands the VM its credentials, the job handle and the
-organisation's cache. A VM runs one job and powers off.
+job's organisation (in the repository itself for a user's own) and hands the VM
+its credentials, the job handle and the owner's cache. A VM runs one job and
+powers off.
 
 Each VM runs in its own transient units with its state on disk, so jobs survive
 a restart of this controller. Profiles with container images get them preloaded
 by a warm-up VM onto a "golden" docker disk, which job VMs copy by reflink.
 
 On 10.200.255.1 the node serves a pull-through mirror of Docker Hub and one
-actions cache server per organisation (own directory, secret and port; a VM can
-only connect to its organisation's). Organisations are listed every few seconds:
-a new one gets its cache, a deleted one loses it. Caches go by organisation id,
-so a new organisation never inherits the cache of an old one of the same name.
+actions cache server per owner (own directory, secret and port; a VM can only
+connect to its owner's). Owners are listed every few seconds: a new organisation
+gets its cache at once, a user with their first job, and a deleted one loses it.
+Caches go by owner id (one sequence for users and organisations), so a new owner
+never inherits the cache of an old one of the same name.
 """
 
 import json
@@ -77,12 +79,13 @@ class Forgejo:
             raw = r.read()
         return json.loads(raw) if raw else None
 
-    def organisations(self):
-        """id -> name, of all organisations."""
+    def owners(self, kind):
+        """id -> name, of all organisations ("orgs") or all users ("users")."""
         found, page = {}, 1
         while True:
-            batch = self.api("GET", f"/admin/orgs?limit=50&page={page}") or []
-            found.update({org["id"]: org.get("username") or org["name"] for org in batch})
+            batch = self.api("GET", f"/admin/{kind}?limit=50&page={page}") or []
+            found.update({owner["id"]: owner.get("login") or owner.get("username") or owner["name"]
+                          for owner in batch})
             if not batch:
                 return found
             page += 1
@@ -133,14 +136,14 @@ def services(orgs):
         run("ip", "addr", "add", f"{SERVICES_IP}/32", "dev", "fjsvc")
         run("ip", "link", "set", "fjsvc", "up")
 
-    # Deleted organisations: their server, cache and secret go.
+    # Deleted owners: their server, cache and secret go.
     for port in (DATA / "ports").iterdir():
         if int(port.name) not in orgs:
             run("systemctl", "stop", f"fj-cache-{port.name}.service", check=False)
             shutil.rmtree(DATA / "actions" / port.name, ignore_errors=True)
             for path in (DATA / "secrets" / port.name, DATA / "config" / port.name, port):
                 path.unlink(missing_ok=True)
-            log(f"organisation {port.name} is gone: cache removed")
+            log(f"owner {port.name} is gone: cache removed")
 
     ports = [MIRROR_PORT, *(cache_port(org) for org in orgs)]
     # Only the VMs (and the node) may talk to these, whatever address they bind.
@@ -166,7 +169,7 @@ table inet fjsvc {{
     for org_id, name in orgs.items():
         config = DATA / "config" / str(org_id)
         if not config.exists():
-            log(f"new cache for organisation {name} ({org_id}) on port {cache_port(org_id)}")
+            log(f"new cache for {name} ({org_id}) on port {cache_port(org_id)}")
         config.write_text(json.dumps({"cache": {
             "dir": str(DATA / "actions" / str(org_id)), "host": SERVICES_IP, "port": cache_port(org_id),
             "secret_url": f"file:{cache_secret(org_id)}"}}))
@@ -174,7 +177,7 @@ table inet fjsvc {{
 
 
 def firewall(vms):
-    """VMs reach the internet, Forgejo, the mirror and their organisation's cache."""
+    """VMs reach the internet, Forgejo, the mirror and their owner's cache."""
     if not vms:
         run("nft", "delete", "table", "inet", "fjvm", check=False)
         return
@@ -222,12 +225,13 @@ def golden_usable(profile):
 class VM:
     """A VM in a slot: idle, running a job, or warming up a golden disk."""
 
-    FIELDS = ("profile", "path", "warmup", "job", "org", "runner", "started", "assigned")
+    FIELDS = ("profile", "path", "warmup", "job", "org", "runner", "scope", "started", "assigned")
 
     def __init__(self, slot, profile, path, warmup=False, job=None, org=None, runner=None,
-                 started=None, assigned=None):
+                 started=None, assigned=None, scope=None):
         self.slot, self.profile, self.path, self.warmup = slot, profile, path, warmup
         self.job, self.org, self.runner, self.assigned = job, org, runner, assigned
+        self.scope = scope  # API path the runner is registered under
         self.started = started or time.time()
         self.tap, self.dir = f"fjvm{slot}", STATE / f"slot-{slot}"
 
@@ -272,10 +276,11 @@ class VM:
             f"--working-directory={self.dir}", f"--setenv=PATH={os.environ['PATH']}",
             f"--property=StandardOutput=truncate:{self.dir / logfile}", f"{self.path}/bin/{binary}")
 
-    def assign(self, job, org_name):
-        runner = forgejo.api("POST", f"/orgs/{org_name}/actions/runners",
+    def assign(self, job, scope):
+        runner = forgejo.api("POST", f"{scope}/actions/runners",
                              {"name": f"{self.profile}-{job['id']}-{job['attempt']}", "ephemeral": True})
         self.job, self.org, self.runner, self.assigned = job, job["owner_id"], runner["id"], time.time()
+        self.scope = scope
         for name, value in (("instance", forgejo.url), ("uuid", runner["uuid"]), ("token", runner["token"]),
                             ("handle", job["handle"]), ("timeout", str(JOB_TIMEOUT)),
                             ("cache-url", f"http://{SERVICES_IP}:{cache_port(self.org)}/"),
@@ -292,12 +297,12 @@ class VM:
     def done(self):
         return not active(self.unit("vm"))
 
-    def stop(self, orgs):
+    def stop(self):
         run("systemctl", "stop", self.unit("vm"), self.unit("fs"), check=False)
         run("ip", "link", "del", self.tap, check=False)
-        if self.runner and self.org in orgs:
+        if self.runner and self.scope:
             try:  # Forgejo drops an ephemeral runner itself once it ran its job.
-                forgejo.api("DELETE", f"/orgs/{orgs[self.org]}/actions/runners/{self.runner}")
+                forgejo.api("DELETE", f"{self.scope}/actions/runners/{self.runner}")
             except urllib.error.HTTPError as e:
                 if e.code != 404:
                     log("could not delete runner", self.runner, e)
@@ -317,7 +322,8 @@ class VM:
 class Controller:
     def __init__(self):
         self.vms = {}  # slot -> VM
-        self.orgs = {}  # id -> name
+        self.orgs, self.served = {}, {}  # id -> name; served: who has a cache
+        self.wanted = set()  # users who have had a job
         self.tries, self.warmed, self.backoff = {}, {}, {}
         self.refreshed = 0
         self.adopt()
@@ -334,14 +340,17 @@ class Controller:
 
     def refresh(self):
         forgejo.locate()
-        orgs = forgejo.organisations()
-        services(orgs)
-        self.orgs = orgs
+        orgs, users = forgejo.owners("orgs"), forgejo.owners("users")
+        # A user gets a cache with their first job, and keeps it.
+        served = {**{i: name for i, name in users.items()
+                     if i in self.wanted or (DATA / "ports" / str(i)).exists()}, **orgs}
+        services(served)
+        self.orgs, self.served = orgs, served
         firewall(self.vms)
         self.refreshed = time.time()
 
     def remove(self, vm):
-        vm.stop(self.orgs)
+        vm.stop()
         del self.vms[vm.slot]
 
     def free_slot(self, profile):
@@ -403,11 +412,12 @@ class Controller:
                 continue
             if self.tries.get(handle, 0) >= 3:
                 continue
-            if job["owner_id"] not in self.orgs:
-                if time.time() - self.refreshed > 2:
-                    self.refresh()  # a brand new organisation
-                if job["owner_id"] not in self.orgs:
-                    continue  # a user's own repository: not served
+            owner = job["owner_id"]
+            if owner not in self.served and time.time() - self.refreshed > 2:
+                self.wanted.add(owner)
+                self.refresh()  # a new organisation, or a user's first job
+            if owner not in self.served:
+                continue
             vm = next((v for v in self.vms.values() if v.idle and v.profile == profile), None)
             if vm is None and golden_usable(profile):
                 vm = self.boot(profile)
@@ -415,10 +425,15 @@ class Controller:
                 continue  # at its limit, or waiting for the warm-up
             self.tries[handle] = self.tries.get(handle, 0) + 1
             try:
-                vm.assign(job, self.orgs[job["owner_id"]])
-                firewall(self.vms)  # opens the organisation's cache
+                if owner in self.orgs:
+                    scope = f"/orgs/{self.orgs[owner]}"
+                else:  # users have no runners an admin can register, repositories do
+                    repo = forgejo.api("GET", f"/repositories/{job['repo_id']}")
+                    scope = f"/repos/{repo['full_name']}"
+                vm.assign(job, scope)
+                firewall(self.vms)  # opens the owner's cache
                 vm.go()
-                log(f"slot {vm.slot}: job {job['id']} ({job['name']}) of {self.orgs[vm.org]}")
+                log(f"slot {vm.slot}: job {job['id']} ({job['name']}) of {self.served[owner]}")
             except Exception as e:
                 log(f"slot {vm.slot}: could not assign job {job['id']}: {e} {getattr(e, 'stderr', '')}")
                 if vm.job:
